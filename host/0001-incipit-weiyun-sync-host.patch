@@ -1,4 +1,4 @@
-From 331429d835f119d5191bcfba45b3a83ae33e1f8b Mon Sep 17 00:00:00 2001
+From b2199e4498c8743feaa583021448a6abefe261cf Mon Sep 17 00:00:00 2001
 From: 4fu <amp@4fwu.com>
 Date: Sun, 29 Nov 2026 17:22:28 +0000
 Subject: [PATCH] feat(plugins): host a sync plugin over document snapshots
@@ -15,18 +15,20 @@ installed when storage is granted.
 
 Amp-Thread-ID: https://ampcode.com/threads/T-01a22829-2dbd-7072-9d0b-5a2bd9472e8b
 ---
- internal/app/jsplugin/bridge.go               |  10 +
- internal/app/jsplugin/bridge_test.go          |   6 +-
- internal/app/jsplugin/protocol.go             |  45 +-
+ internal/app/jsplugin/bridge.go               |  13 +
+ internal/app/jsplugin/bridge_test.go          |  13 +-
+ internal/app/jsplugin/protocol.go             |  47 +-
  internal/app/jsplugin/services.go             |  26 +-
- internal/app/settings/editor.go               |   3 +
+ internal/app/settings/editor.go               |   6 +-
  internal/app/settings/model.go                |   3 +
  internal/app/settings/persist.go              |   6 +
  internal/app/settings/persist_test.go         |  19 +
  internal/app/settings/plugins.go              |  41 ++
  internal/app/settings/state.go                |   4 +
- internal/editor/policy/policy.go              |   6 +
- internal/ui/settings/editor.go                |  35 ++
+ internal/editor/policy/compile.go             |   3 +-
+ internal/editor/policy/policy.go              |  13 +-
+ internal/ui/components/text_field.go          |   9 +-
+ internal/ui/settings/editor.go                |  36 ++
  internal/ui/settings/plugins.go               |  37 ++
  internal/ui/settings/plugins_showcase_test.go |  12 +-
  internal/ui/settings/state.go                 |   3 +
@@ -42,13 +44,13 @@ Amp-Thread-ID: https://ampcode.com/threads/T-01a22829-2dbd-7072-9d0b-5a2bd9472e8
  locales/ja.json                               |   5 +-
  locales/zh-Hans.json                          |   5 +-
  locales/zh-Hant.json                          |   5 +-
- 27 files changed, 1016 insertions(+), 51 deletions(-)
+ 29 files changed, 1046 insertions(+), 56 deletions(-)
  create mode 100644 internal/ui/window/plugin_settings_test.go
  create mode 100644 internal/ui/window/vault.go
  create mode 100644 internal/ui/window/vault_test.go
 
 diff --git a/internal/app/jsplugin/bridge.go b/internal/app/jsplugin/bridge.go
-index 3a09c215..1144e4c4 100644
+index 3a09c215..65560e8e 100644
 --- a/internal/app/jsplugin/bridge.go
 +++ b/internal/app/jsplugin/bridge.go
 @@ -245,6 +245,7 @@ func (b *bridge) host(p *policy.P) map[string]any {
@@ -59,7 +61,17 @@ index 3a09c215..1144e4c4 100644
  			b.decls.Services = append(b.decls.Services, d)
  			return nil, nil
  		}),
-@@ -306,6 +307,15 @@ func (b *bridge) addOption(p *policy.P, d OptionDecl) (any, error) {
+@@ -281,6 +282,9 @@ func (b *bridge) addOption(p *policy.P, d OptionDecl) (any, error) {
+ 	if d.Group != "" {
+ 		settings = append(settings, policy.Group(d.Group))
+ 	}
++	if d.Secret {
++		settings = append(settings, policy.Secret())
++	}
+ 	switch d.Kind {
+ 	case "bool":
+ 		def, ok := d.Default.(bool)
+@@ -306,6 +310,15 @@ func (b *bridge) addOption(p *policy.P, d OptionDecl) (any, error) {
  			return def, nil
  		}
  		return policy.Get(p, policy.Int(d.ID, def, d.Min, d.Max, settings...)), nil
@@ -76,7 +88,7 @@ index 3a09c215..1144e4c4 100644
  		return b.addEnum(p, d, settings)
  	case "list":
 diff --git a/internal/app/jsplugin/bridge_test.go b/internal/app/jsplugin/bridge_test.go
-index f7bf3cac..cd141493 100644
+index f7bf3cac..e990c4c9 100644
 --- a/internal/app/jsplugin/bridge_test.go
 +++ b/internal/app/jsplugin/bridge_test.go
 @@ -227,7 +227,8 @@ func TestOptionsAreReadWhileBuilding(t *testing.T) {
@@ -84,7 +96,7 @@ index f7bf3cac..cd141493 100644
  		const marks = host.option({id: "marks", kind: "list", default: ["x"],
  			choices: [{value: "x"}, {value: "y"}]});
 -		if (level !== 3 || mode !== "a" || marks.join(",") !== "y") {
-+		const token = host.option({id: "token", kind: "text", default: ""});
++		const token = host.option({id: "token", kind: "text", default: "", secret: true});
 +		if (level !== 3 || mode !== "a" || marks.join(",") !== "y" || token !== "secret") {
  			host.command({id: "js.test.wrong", label: "Wrong", intent: {kind: "PickTag"}});
  		}
@@ -106,8 +118,22 @@ index f7bf3cac..cd141493 100644
  		found := false
  		for _, k := range keys {
  			found = found || k == want
+@@ -265,6 +267,13 @@ func TestOptionsAreReadWhileBuilding(t *testing.T) {
+ 			t.Fatalf("option %s is not in the catalog: %v", want, keys)
+ 		}
+ 	}
++	for _, p := range catalog.Policies {
++		for _, o := range p.Options {
++			if o.Key == "js.test.token" && !o.Secret {
++				t.Fatalf("text option lost its secret flag: %+v", o)
++			}
++		}
++	}
+ }
+ 
+ func TestShowcaseCommandPaintAndGuide(t *testing.T) {
 diff --git a/internal/app/jsplugin/protocol.go b/internal/app/jsplugin/protocol.go
-index b6e6cb61..8ea51eb9 100644
+index b6e6cb61..8f0efc8e 100644
 --- a/internal/app/jsplugin/protocol.go
 +++ b/internal/app/jsplugin/protocol.go
 @@ -50,6 +50,11 @@ type ServiceDecl struct {
@@ -122,7 +148,16 @@ index b6e6cb61..8ea51eb9 100644
  }
  
  // PaintDecl styles where a place stands, as p.Paint.
-@@ -169,10 +174,10 @@ type ObserverDecl struct {
+@@ -77,6 +82,8 @@ type OptionDecl struct {
+ 	Label       string       `json:"label,omitempty"`
+ 	Description string       `json:"description,omitempty"`
+ 	Group       string       `json:"group,omitempty"`
++	// Secret hides a text option's value as it is typed.
++	Secret bool `json:"secret,omitempty"`
+ }
+ 
+ // ChoiceDecl is one value of an enum or list domain.
+@@ -169,10 +176,10 @@ type ObserverDecl struct {
  
  // CommandDecl declares a palette command, as p.Command.
  type CommandDecl struct {
@@ -137,7 +172,7 @@ index b6e6cb61..8ea51eb9 100644
  }
  
  // Intent is an intent kind with its payload.
-@@ -267,11 +272,11 @@ type Ctx struct {
+@@ -267,11 +274,11 @@ type Ctx struct {
  	Site *Site `json:"site,omitempty"`
  	// Composition, Suggestion, Pending and TypedMarks are the view's
  	// active writing state; Annotations are the plugin's own.
@@ -154,7 +189,7 @@ index b6e6cb61..8ea51eb9 100644
  }
  
  // Site is one place a rewrite visits.
-@@ -296,10 +301,10 @@ type SuggestionInfo struct {
+@@ -296,10 +303,10 @@ type SuggestionInfo struct {
  
  // AnnotationInfo is one annotation the plugin owns.
  type AnnotationInfo struct {
@@ -169,7 +204,7 @@ index b6e6cb61..8ea51eb9 100644
  }
  
  // Result is what a handler returns: edits to run, a selection to set, or
-@@ -316,8 +321,8 @@ type Result struct {
+@@ -316,8 +323,8 @@ type Result struct {
  	DropPending bool   `json:"dropPending,omitempty"`
  	// Deadlines are timer intents' times in ms; the engine schedules them
  	// as explicit Timer intents, never a clock read.
@@ -180,7 +215,7 @@ index b6e6cb61..8ea51eb9 100644
  	Annotate  []AnnotateDecl `json:"annotate,omitempty"`
  	// DropKinds drops the plugin's annotations of these kinds.
  	DropKinds []string `json:"dropKinds,omitempty"`
-@@ -372,11 +377,11 @@ type Caret struct {
+@@ -372,11 +379,11 @@ type Caret struct {
  
  // Selection is a text range, a node selection, or a cell range.
  type Selection struct {
@@ -249,10 +284,18 @@ index c51a629c..b94ca58d 100644
  		if n > 0 && fn.Type().Out(n-1) == errorType {
  			if !out[n-1].IsNil() {
 diff --git a/internal/app/settings/editor.go b/internal/app/settings/editor.go
-index d47e631c..dd623d6a 100644
+index d47e631c..a14c02e4 100644
 --- a/internal/app/settings/editor.go
 +++ b/internal/app/settings/editor.go
-@@ -122,6 +122,9 @@ func valid(info policy.OptionInfo, value any) bool {
+@@ -39,6 +39,7 @@ type Option struct {
+ 	Value       any
+ 	Choices     []Choice
+ 	Min, Max    int
++	Secret      bool
+ 	// Applies is false while an option it requires has another value.
+ 	Applies bool
+ }
+@@ -122,6 +123,9 @@ func valid(info policy.OptionInfo, value any) bool {
  	case policy.OptionInt:
  		v, ok := value.(int)
  		return ok && v >= info.Min && v <= info.Max
@@ -262,6 +305,15 @@ index d47e631c..dd623d6a 100644
  	case policy.OptionEnum:
  		return slices.Contains(info.Choices, value)
  	}
+@@ -158,7 +162,7 @@ func (s State) policies(shortcuts []Shortcut) []Policy {
+ 
+ func (s State) optionOf(policyID string, o policy.OptionInfo) Option {
+ 	opt := Option{Key: o.Key, Kind: o.Kind, Label: phrases.Text(o.Label), Description: phrases.Text(o.Description),
+-		Value: s.value(o), Min: o.Min, Max: o.Max, Applies: true}
++		Value: s.value(o), Min: o.Min, Max: o.Max, Secret: o.Secret, Applies: true}
+ 	for i, v := range o.Choices {
+ 		label := fmt.Sprint(v)
+ 		if i < len(o.ChoiceLabels) {
 diff --git a/internal/app/settings/model.go b/internal/app/settings/model.go
 index 8ca8ae6f..3cd9906b 100644
 --- a/internal/app/settings/model.go
@@ -441,8 +493,29 @@ index b6b28d8d..08af4525 100644
  	default:
  		return Outcome{}, ErrInvalidChange
  	}
+diff --git a/internal/editor/policy/compile.go b/internal/editor/policy/compile.go
+index 96a1e0ed..ab2b33a7 100644
+--- a/internal/editor/policy/compile.go
++++ b/internal/editor/policy/compile.go
+@@ -58,6 +58,7 @@ type OptionInfo struct {
+ 	// ChoiceLabels are the choices' label keys, in Choices' order.
+ 	ChoiceLabels []string
+ 	Min, Max     int
++	Secret       bool
+ 	Label        string
+ 	Description  string
+ 	Group        string
+@@ -288,7 +289,7 @@ func Compile(m Manifest, values Values) (*Program, error) {
+ 		info.Options = append(info.Options, OptionInfo{Key: EnabledKey(pol.id), Kind: OptionBool, Default: true, Label: "settings." + pol.id + ".enabled"})
+ 		for _, o := range p.options {
+ 			info.Options = append(info.Options, OptionInfo{Key: o.Key, Kind: o.Kind, Default: o.Default, Choices: o.Choices, ChoiceLabels: o.ChoiceLabels,
+-				Min: o.Min, Max: o.Max, Label: o.meta.label, Description: o.meta.description, Group: o.meta.group, Requires: o.meta.requires})
++				Min: o.Min, Max: o.Max, Secret: o.Secret, Label: o.meta.label, Description: o.meta.description, Group: o.meta.group, Requires: o.meta.requires})
+ 		}
+ 		prog.catalog.Policies = append(prog.catalog.Policies, info)
+ 		prog.catalog.Commands = append(prog.catalog.Commands, p.commands...)
 diff --git a/internal/editor/policy/policy.go b/internal/editor/policy/policy.go
-index cf2f44ef..b96abf5c 100644
+index cf2f44ef..67c45710 100644
 --- a/internal/editor/policy/policy.go
 +++ b/internal/editor/policy/policy.go
 @@ -108,6 +108,7 @@ const (
@@ -453,7 +526,25 @@ index cf2f44ef..b96abf5c 100644
  )
  
  // Choice is one value of an enum or list domain.
-@@ -186,6 +187,11 @@ func Int(id string, def, lo, hi int, settings ...Setting) *Opt[int] {
+@@ -121,6 +122,7 @@ type Setting func(*optionMeta)
+ 
+ type optionMeta struct {
+ 	label, description, group string
++	secret                    bool
+ 	requires                  []Requirement
+ }
+ 
+@@ -136,6 +138,9 @@ func Label(key string) Setting { return func(m *optionMeta) { m.label = key } }
+ // Description is the option's description key.
+ func Description(key string) Setting { return func(m *optionMeta) { m.description = key } }
+ 
++// Secret hides a text option's value as it is typed.
++func Secret() Setting { return func(m *optionMeta) { m.secret = true } }
++
+ // Group places the option in a settings group.
+ func Group(key string) Setting { return func(m *optionMeta) { m.group = key } }
+ 
+@@ -186,6 +191,11 @@ func Int(id string, def, lo, hi int, settings ...Setting) *Opt[int] {
  	return &Opt[int]{id: id, def: def, kind: OptionInt, lo: lo, hi: hi, meta: apply(settings)}
  }
  
@@ -465,11 +556,55 @@ index cf2f44ef..b96abf5c 100644
  // List declares an option holding a subset of domain.
  func List[T comparable](id string, def []T, domain []Choice[T], settings ...Setting) *ListOpt[T] {
  	return &ListOpt[T]{id: id, def: def, domain: domain, meta: apply(settings)}
+@@ -201,6 +211,7 @@ type optionInfo struct {
+ 	ChoiceLabels []string
+ 	Min          int
+ 	Max          int
++	Secret       bool
+ 	meta         optionMeta
+ }
+ 
+@@ -214,7 +225,7 @@ func (p *P) note(info optionInfo) {
+ // policy's catalog.
+ func Get[T comparable](p *P, o *Opt[T]) T {
+ 	key := p.policy.id + "." + o.id
+-	info := optionInfo{Key: key, Kind: o.kind, Default: o.def, Min: o.lo, Max: o.hi, meta: o.meta}
++	info := optionInfo{Key: key, Kind: o.kind, Default: o.def, Min: o.lo, Max: o.hi, Secret: o.meta.secret, meta: o.meta}
+ 	for _, c := range o.choices {
+ 		info.Choices = append(info.Choices, c.Value)
+ 		info.ChoiceLabels = append(info.ChoiceLabels, c.Label)
+diff --git a/internal/ui/components/text_field.go b/internal/ui/components/text_field.go
+index 90b2849d..1d6c056a 100644
+--- a/internal/ui/components/text_field.go
++++ b/internal/ui/components/text_field.go
+@@ -18,8 +18,10 @@ type TextField struct {
+ 	Animate        bool
+ 	AutoFocus      bool
+ 	FocusRequested bool
+-	Submit         func()
+-	Changed        func()
++	// Secret hides the value as it is typed.
++	Secret  bool
++	Submit  func()
++	Changed func()
+ 	// Prominent is the field a surface is for, as the command palette's
+ 	// query: a list row's height and the default text.
+ 	Prominent bool
+@@ -51,6 +53,9 @@ func (f TextField) View(c *ui.Context, semantic theme.Theme) ui.Element {
+ 			FixedLineHeight(text.LineHeight(scale)).
+ 			TextColor(semantic.Text.Default).
+ 			Placeholder(f.Placeholder).Label(f.Label)
++		if f.Secret {
++			input.Password()
++		}
+ 		if f.FocusRequested {
+ 			input.Focus()
+ 		}
 diff --git a/internal/ui/settings/editor.go b/internal/ui/settings/editor.go
-index d758d3b7..8b78fc65 100644
+index d758d3b7..da1baa39 100644
 --- a/internal/ui/settings/editor.go
 +++ b/internal/ui/settings/editor.go
-@@ -218,5 +218,40 @@ func (s *State) optionControl(c *ui.Context, semantic theme.Theme, option appset
+@@ -218,5 +218,41 @@ func (s *State) optionControl(c *ui.Context, semantic theme.Theme, option appset
  			Decrease: func() { s.apply(appsettings.SetOption(option.Key, max(option.Min, value-step))) },
  			Increase: func() { s.apply(appsettings.SetOption(option.Key, min(option.Max, value+step))) },
  		}.View(c, semantic)
@@ -494,6 +629,7 @@ index d758d3b7..8b78fc65 100644
 +					Value:     &draft,
 +					ClearIcon: components.IconClose.SVG(),
 +					Animate:   animate,
++					Secret:    option.Secret,
 +					Submit:    save,
 +					Changed:   func() { s.textDrafts[option.Key] = draft },
 +				}.View(c, semantic)
