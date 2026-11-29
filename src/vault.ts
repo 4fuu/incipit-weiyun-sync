@@ -197,7 +197,13 @@ export class Vault {
     const target = path ?? this.cache.paths[key] ?? this.newPath(uid);
     this.cache.uids[key] = uid;
     this.cache.paths[key] = target;
-    const bytes = sheetBytes(sheet.title, doc);
+    let actual = doc;
+    try {
+      actual = await this.readDoc(sheet.id);
+    } catch {
+      actual = doc;
+    }
+    const bytes = sheetBytes(sheet.title, actual);
     const local: LocalSheet = {
       ...sheet,
       key,
