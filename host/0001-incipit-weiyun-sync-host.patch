@@ -1,4 +1,4 @@
-From 5eb12b500866ff5983ed5df0834a35bf9b1bde74 Mon Sep 17 00:00:00 2001
+From 331429d835f119d5191bcfba45b3a83ae33e1f8b Mon Sep 17 00:00:00 2001
 From: 4fu <amp@4fwu.com>
 Date: Sun, 29 Nov 2026 17:22:28 +0000
 Subject: [PATCH] feat(plugins): host a sync plugin over document snapshots
@@ -677,7 +677,7 @@ index 8efe2ca9..75dcdc42 100644
  
  func isPluginChange(kind appsettings.ChangeKind) bool {
 diff --git a/internal/ui/window/services.go b/internal/ui/window/services.go
-index 23cd3e5d..283a4f73 100644
+index 23cd3e5d..68833129 100644
 --- a/internal/ui/window/services.go
 +++ b/internal/ui/window/services.go
 @@ -8,6 +8,7 @@ import (
@@ -863,7 +863,7 @@ index 23cd3e5d..283a4f73 100644
 +	if p.spec.storage {
 +		p.setStorage(a.serviceSheetsFor(id))
 +	}
-+	req := map[string]any{"sheets": a.serviceSheetIDs(), "hidden": a.windowHidden.Load()}
++	req := map[string]any{"sheets": a.serviceSheetIDs(), "hidden": a.windowHidden.Load(), "manual": true}
 +	timeout := 5 * time.Minute
 +	for _, t := range p.tickersSnapshot() {
 +		if t.handler == handler && t.timeout > timeout {
