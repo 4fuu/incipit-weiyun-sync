@@ -20,7 +20,7 @@ function host(): FakeIncipitHost {
 
 async function run(h: FakeIncipitHost) {
   build(h);
-  return sync();
+  return sync({ manual: true });
 }
 
 describe("Weiyun sync", () => {

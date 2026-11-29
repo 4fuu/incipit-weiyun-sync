@@ -53,23 +53,33 @@ export function build(host: IncipitHost): void {
   void keepBoth;
   void status;
 
-  const minutes = Math.max(5, Number(interval) || 15);
+  void interval;
+  void auto;
+  void background;
+  // The host ticks every five minutes; sync reads the person's interval,
+  // automatic and background choices at call time, so changing a setting
+  // does not need a new service declaration.
   host.service({
     handler: "sync",
-    everyMs: auto ? minutes * 60_000 : 0,
-    whileHidden: Boolean(auto && background),
+    everyMs: 5 * 60_000,
+    whileHidden: true,
     label: "sync",
     timeoutMs: 300_000,
   });
   host.service({ handler: "test", label: "test", timeoutMs: 60_000 });
 }
 
-export async function sync(): Promise<SyncReport> {
+interface SyncRequest {
+  hidden?: boolean;
+  manual?: boolean;
+}
+
+export async function sync(req?: SyncRequest): Promise<SyncReport> {
   const host = requireHost();
   if (running) {
     return running;
   }
-  running = runSync(host).finally(() => {
+  running = runSync(host, req).finally(() => {
     running = null;
   });
   return running;
@@ -93,17 +103,26 @@ export async function visibility(hidden: boolean): Promise<void> {
   }
   const settings = readSettings(host);
   if (settings.autoSync) {
-    await sync().catch(() => undefined);
+    await sync({ manual: true }).catch(() => undefined);
   }
 }
 
-async function runSync(host: IncipitHost): Promise<SyncReport> {
+async function runSync(host: IncipitHost, req?: SyncRequest): Promise<SyncReport> {
   const settings = readSettings(host);
+  if (!req?.manual && !settings.autoSync) {
+    return skippedReport();
+  }
+  if (req?.hidden && !settings.background) {
+    return skippedReport();
+  }
   if (!settings.mcpToken.trim()) {
     throw new Error("Weiyun MCP token is not configured");
   }
   const data = loadData(host);
   const state = data.state ?? freshSyncState();
+  if (!req?.manual && state.lastSyncAt > 0 && Date.now() - state.lastSyncAt < settings.intervalMinutes * 60_000) {
+    return skippedReport();
+  }
   if (!state.deviceId) {
     state.deviceId = newDeviceId();
   }
@@ -116,6 +135,21 @@ async function runSync(host: IncipitHost): Promise<SyncReport> {
     await writeStatus(vault, report).catch(() => undefined);
   }
   return report;
+}
+
+function skippedReport(): SyncReport {
+  return {
+    startedAt: Date.now(),
+    endedAt: Date.now(),
+    uploaded: [],
+    downloaded: [],
+    deletedLocal: [],
+    deletedRemote: [],
+    conflicts: [],
+    skipped: ["not due"],
+    errors: [],
+    unchanged: 0,
+  };
 }
 
 function readSettings(host: IncipitHost): WeiyunSyncSettings {
