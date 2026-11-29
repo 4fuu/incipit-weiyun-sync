@@ -63,7 +63,7 @@ npm test
 npm run build
 ```
 
-`npm test` runs the sync engine against a fake Weiyun MCP server and a fake Incipit host, including first sync, two-device edits, conflicts and deletion.
+`npm test` runs the sync engine against a fake Weiyun MCP server and a fake Incipit host, including first sync, two-device edits, conflicts and deletion. The tests run with [Bun](https://bun.sh) (`bun test`); `npm test` calls it.
 
 ## Security
 
