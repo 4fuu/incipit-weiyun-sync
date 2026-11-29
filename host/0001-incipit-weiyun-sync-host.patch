@@ -1,4 +1,4 @@
-From c623930cc21b77a9b8088dd89e5e751792ef93e9 Mon Sep 17 00:00:00 2001
+From 5eb12b500866ff5983ed5df0834a35bf9b1bde74 Mon Sep 17 00:00:00 2001
 From: 4fu <amp@4fwu.com>
 Date: Sun, 29 Nov 2026 17:22:28 +0000
 Subject: [PATCH] feat(plugins): host a sync plugin over document snapshots
@@ -35,14 +35,14 @@ Amp-Thread-ID: https://ampcode.com/threads/T-01a22829-2dbd-7072-9d0b-5a2bd9472e8
  internal/ui/window/services.go                | 143 +++++-
  internal/ui/window/services_test.go           |   4 +-
  internal/ui/window/state.go                   |   5 +
- internal/ui/window/vault.go                   | 440 ++++++++++++++++++
+ internal/ui/window/vault.go                   | 452 ++++++++++++++++++
  internal/ui/window/vault_test.go              | 100 ++++
  locales/catalog_gen.go                        |  42 ++
  locales/en.json                               |  14 +-
  locales/ja.json                               |   5 +-
  locales/zh-Hans.json                          |   5 +-
  locales/zh-Hant.json                          |   5 +-
- 27 files changed, 1004 insertions(+), 51 deletions(-)
+ 27 files changed, 1016 insertions(+), 51 deletions(-)
  create mode 100644 internal/ui/window/plugin_settings_test.go
  create mode 100644 internal/ui/window/vault.go
  create mode 100644 internal/ui/window/vault_test.go
@@ -677,7 +677,7 @@ index 8efe2ca9..75dcdc42 100644
  
  func isPluginChange(kind appsettings.ChangeKind) bool {
 diff --git a/internal/ui/window/services.go b/internal/ui/window/services.go
-index 23cd3e5d..422d216d 100644
+index 23cd3e5d..283a4f73 100644
 --- a/internal/ui/window/services.go
 +++ b/internal/ui/window/services.go
 @@ -8,6 +8,7 @@ import (
@@ -745,8 +745,8 @@ index 23cd3e5d..422d216d 100644
 +				"write": func(id any, document any) error {
 +					return host.app.serviceWriteDoc(id, document)
 +				},
-+				"create": func(document any) (any, error) {
-+					return host.app.serviceCreateDoc(document)
++				"create": func(document any, title string) (any, error) {
++					return host.app.serviceCreateDoc(document, title)
 +				},
 +				"delete": func(id any) error {
 +					return host.app.serviceDeleteSheet(id)
@@ -992,10 +992,10 @@ index 2c1b0737..303ad89d 100644
  			a.syncMenu()
 diff --git a/internal/ui/window/vault.go b/internal/ui/window/vault.go
 new file mode 100644
-index 00000000..5a8d3c7d
+index 00000000..f2c71036
 --- /dev/null
 +++ b/internal/ui/window/vault.go
-@@ -0,0 +1,440 @@
+@@ -0,0 +1,452 @@
 +package window
 +
 +import (
@@ -1006,6 +1006,7 @@ index 00000000..5a8d3c7d
 +
 +	"github.com/caelyreth/incipit/internal/app/library"
 +	"github.com/caelyreth/incipit/internal/app/markdown"
++	"github.com/caelyreth/incipit/internal/app/storage"
 +	"github.com/caelyreth/incipit/internal/editor/doc"
 +	"github.com/caelyreth/incipit/internal/editor/engine"
 +	"github.com/caelyreth/incipit/internal/editor/profile"
@@ -1110,7 +1111,7 @@ index 00000000..5a8d3c7d
 +}
 +
 +// serviceCreateDoc makes a sheet holding a document and returns it.
-+func (a *AppState) serviceCreateDoc(raw any) (serviceSheetInfo, error) {
++func (a *AppState) serviceCreateDoc(raw any, title string) (serviceSheetInfo, error) {
 +	value, err := onUIValue(a, func() (any, error) {
 +		next, err := decodeServiceDocument(raw)
 +		if err != nil {
@@ -1124,7 +1125,14 @@ index 00000000..5a8d3c7d
 +		if !ok {
 +			return nil, errors.New("new page has no session")
 +		}
-+		if err := a.replaceSessionDoc(session, next); err != nil {
++		nodes := freshBlocks(next.Root())
++		if title != "" {
++			if summary := storage.Summarize(next.Root()); summary.Title != title {
++				heading := vocab.NewBlock(profile.Schema(), profile.Heading, doc.Attrs{}, doc.TextItem(title, nil))
++				nodes = append([]*doc.Node{heading}, nodes...)
++			}
++		}
++		if err := a.replaceSessionNodes(session, nodes); err != nil {
 +			_ = a.discardUnfiledPage(id, err)
 +			return nil, err
 +		}
@@ -1249,11 +1257,15 @@ index 00000000..5a8d3c7d
 +
 +// replaceSessionDoc swaps a session's whole document for next's blocks.
 +func (a *AppState) replaceSessionDoc(session *sheetSession, next *doc.Snapshot) error {
++	return a.replaceSessionNodes(session, freshBlocks(next.Root()))
++}
++
++// replaceSessionNodes swaps a session's whole document for nodes.
++func (a *AppState) replaceSessionNodes(session *sheetSession, nodes []*doc.Node) error {
 +	engine, err := a.sessionEngine(session)
 +	if err != nil {
 +		return err
 +	}
-+	nodes := freshBlocks(next.Root())
 +	if len(nodes) == 0 {
 +		nodes = []*doc.Node{profile.NewParagraph()}
 +	}
@@ -1438,7 +1450,7 @@ index 00000000..5a8d3c7d
 +}
 diff --git a/internal/ui/window/vault_test.go b/internal/ui/window/vault_test.go
 new file mode 100644
-index 00000000..ef2ec8c5
+index 00000000..5db38991
 --- /dev/null
 +++ b/internal/ui/window/vault_test.go
 @@ -0,0 +1,100 @@
@@ -1469,14 +1481,14 @@ index 00000000..ef2ec8c5
 +		t.Fatalf("document = %#v", document)
 +	}
 +
-+	copy, err := app.serviceCreateDoc(document)
++	copy, err := app.serviceCreateDoc(document, "Copied Status")
 +	if err != nil {
 +		t.Fatal(err)
 +	}
 +	if copy.ID == 0 || copy.ID == status.ID {
 +		t.Fatalf("copied sheet = %+v", copy)
 +	}
-+	if copy.Title != "Weiyun Sync Status" {
++	if copy.Title != "Copied Status" {
 +		t.Fatalf("copied title = %q", copy.Title)
 +	}
 +
