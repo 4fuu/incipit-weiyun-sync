@@ -1,0 +1,1662 @@
+From c623930cc21b77a9b8088dd89e5e751792ef93e9 Mon Sep 17 00:00:00 2001
+From: 4fu <amp@4fwu.com>
+Date: Sun, 29 Nov 2026 17:22:28 +0000
+Subject: [PATCH] feat(plugins): host a sync plugin over document snapshots
+
+Add the host contract a cloud sync plugin needs: opaque sheet documents
+through storage.read/write/create/delete, sheet creation from Markdown,
+effective plugin option values in the service runtime, text options,
+per-service timeouts, and a Run now action in the plugin panel.
+
+The document path uses the editor store's own rows, so marks, tables,
+figures, formulas and unknown fields survive a round trip. The service
+runtime keeps the existing capability checks; the new globals are only
+installed when storage is granted.
+
+Amp-Thread-ID: https://ampcode.com/threads/T-01a22829-2dbd-7072-9d0b-5a2bd9472e8b
+---
+ internal/app/jsplugin/bridge.go               |  10 +
+ internal/app/jsplugin/bridge_test.go          |   6 +-
+ internal/app/jsplugin/protocol.go             |  45 +-
+ internal/app/jsplugin/services.go             |  26 +-
+ internal/app/settings/editor.go               |   3 +
+ internal/app/settings/model.go                |   3 +
+ internal/app/settings/persist.go              |   6 +
+ internal/app/settings/persist_test.go         |  19 +
+ internal/app/settings/plugins.go              |  41 ++
+ internal/app/settings/state.go                |   4 +
+ internal/editor/policy/policy.go              |   6 +
+ internal/ui/settings/editor.go                |  35 ++
+ internal/ui/settings/plugins.go               |  37 ++
+ internal/ui/settings/plugins_showcase_test.go |  12 +-
+ internal/ui/settings/state.go                 |   3 +
+ internal/ui/window/plugin_settings_test.go    |  34 ++
+ internal/ui/window/plugins.go                 |   2 +-
+ internal/ui/window/services.go                | 143 +++++-
+ internal/ui/window/services_test.go           |   4 +-
+ internal/ui/window/state.go                   |   5 +
+ internal/ui/window/vault.go                   | 440 ++++++++++++++++++
+ internal/ui/window/vault_test.go              | 100 ++++
+ locales/catalog_gen.go                        |  42 ++
+ locales/en.json                               |  14 +-
+ locales/ja.json                               |   5 +-
+ locales/zh-Hans.json                          |   5 +-
+ locales/zh-Hant.json                          |   5 +-
+ 27 files changed, 1004 insertions(+), 51 deletions(-)
+ create mode 100644 internal/ui/window/plugin_settings_test.go
+ create mode 100644 internal/ui/window/vault.go
+ create mode 100644 internal/ui/window/vault_test.go
+
+diff --git a/internal/app/jsplugin/bridge.go b/internal/app/jsplugin/bridge.go
+index 3a09c215..1144e4c4 100644
+--- a/internal/app/jsplugin/bridge.go
++++ b/internal/app/jsplugin/bridge.go
+@@ -245,6 +245,7 @@ func (b *bridge) host(p *policy.P) map[string]any {
+ 			if err := b.arg(args, 0, &d); err != nil {
+ 				return nil, fmt.Errorf("host.service: %w", err)
+ 			}
++			d.Label = b.label(d.Label)
+ 			b.decls.Services = append(b.decls.Services, d)
+ 			return nil, nil
+ 		}),
+@@ -306,6 +307,15 @@ func (b *bridge) addOption(p *policy.P, d OptionDecl) (any, error) {
+ 			return def, nil
+ 		}
+ 		return policy.Get(p, policy.Int(d.ID, def, d.Min, d.Max, settings...)), nil
++	case "text":
++		def, ok := d.Default.(string)
++		if !ok {
++			return nil, fmt.Errorf("default is %T, not a string", d.Default)
++		}
++		if p == nil {
++			return def, nil
++		}
++		return policy.Get(p, policy.Text(d.ID, def, settings...)), nil
+ 	case "enum":
+ 		return b.addEnum(p, d, settings)
+ 	case "list":
+diff --git a/internal/app/jsplugin/bridge_test.go b/internal/app/jsplugin/bridge_test.go
+index f7bf3cac..cd141493 100644
+--- a/internal/app/jsplugin/bridge_test.go
++++ b/internal/app/jsplugin/bridge_test.go
+@@ -227,7 +227,8 @@ func TestOptionsAreReadWhileBuilding(t *testing.T) {
+ 			choices: [{value: "a", label: "A"}, {value: "b", label: "B"}]});
+ 		const marks = host.option({id: "marks", kind: "list", default: ["x"],
+ 			choices: [{value: "x"}, {value: "y"}]});
+-		if (level !== 3 || mode !== "a" || marks.join(",") !== "y") {
++		const token = host.option({id: "token", kind: "text", default: ""});
++		if (level !== 3 || mode !== "a" || marks.join(",") !== "y" || token !== "secret") {
+ 			host.command({id: "js.test.wrong", label: "Wrong", intent: {kind: "PickTag"}});
+ 		}
+ 		if (extra) {
+@@ -239,6 +240,7 @@ func TestOptionsAreReadWhileBuilding(t *testing.T) {
+ 		"js.test.mode":  "a",
+ 		"js.test.marks": []string{"y"},
+ 		"js.test.extra": true,
++		"js.test.token": "secret",
+ 	}, false)
+ 	if _, ok := prog.Command("js.test.extra"); !ok {
+ 		t.Fatal("the option value did not reach build")
+@@ -256,7 +258,7 @@ func TestOptionsAreReadWhileBuilding(t *testing.T) {
+ 			keys = append(keys, o.Key)
+ 		}
+ 	}
+-	for _, want := range []string{"js.test.extra", "js.test.level", "js.test.mode", "js.test.marks"} {
++	for _, want := range []string{"js.test.extra", "js.test.level", "js.test.mode", "js.test.marks", "js.test.token"} {
+ 		found := false
+ 		for _, k := range keys {
+ 			found = found || k == want
+diff --git a/internal/app/jsplugin/protocol.go b/internal/app/jsplugin/protocol.go
+index b6e6cb61..8ea51eb9 100644
+--- a/internal/app/jsplugin/protocol.go
++++ b/internal/app/jsplugin/protocol.go
+@@ -50,6 +50,11 @@ type ServiceDecl struct {
+ 	Handler     string `json:"handler"`
+ 	EveryMS     int64  `json:"everyMs,omitempty"`
+ 	WhileHidden bool   `json:"whileHidden,omitempty"`
++	// Label is the palette-free action a plugin panel offers for a service
++	// that is not scheduled, such as a manual sync.
++	Label string `json:"label,omitempty"`
++	// TimeoutMS bounds one call; zero takes the host's default.
++	TimeoutMS int64 `json:"timeoutMs,omitempty"`
+ }
+ 
+ // PaintDecl styles where a place stands, as p.Paint.
+@@ -169,10 +174,10 @@ type ObserverDecl struct {
+ 
+ // CommandDecl declares a palette command, as p.Command.
+ type CommandDecl struct {
+-	ID      string `json:"id"`
+-	Label   string `json:"label"`
+-	Intent  Intent `json:"intent"`
+-	Key     string `json:"key,omitempty"`
++	ID     string `json:"id"`
++	Label  string `json:"label"`
++	Intent Intent `json:"intent"`
++	Key    string `json:"key,omitempty"`
+ }
+ 
+ // Intent is an intent kind with its payload.
+@@ -267,11 +272,11 @@ type Ctx struct {
+ 	Site *Site `json:"site,omitempty"`
+ 	// Composition, Suggestion, Pending and TypedMarks are the view's
+ 	// active writing state; Annotations are the plugin's own.
+-	Composition    *CompositionInfo `json:"composition,omitempty"`
+-	Suggestion     *SuggestionInfo  `json:"suggestion,omitempty"`
+-	Pending        []Mark           `json:"pending,omitempty"`
+-	TypedMarks     []Mark           `json:"typedMarks,omitempty"`
+-	Annotations    []AnnotationInfo `json:"annotations,omitempty"`
++	Composition *CompositionInfo `json:"composition,omitempty"`
++	Suggestion  *SuggestionInfo  `json:"suggestion,omitempty"`
++	Pending     []Mark           `json:"pending,omitempty"`
++	TypedMarks  []Mark           `json:"typedMarks,omitempty"`
++	Annotations []AnnotationInfo `json:"annotations,omitempty"`
+ }
+ 
+ // Site is one place a rewrite visits.
+@@ -296,10 +301,10 @@ type SuggestionInfo struct {
+ 
+ // AnnotationInfo is one annotation the plugin owns.
+ type AnnotationInfo struct {
+-	ID     uint64      `json:"id"`
+-	Kind   string      `json:"kind"`
+-	Anchor AnchorDecl  `json:"anchor"`
+-	Data   any         `json:"data,omitempty"`
++	ID     uint64     `json:"id"`
++	Kind   string     `json:"kind"`
++	Anchor AnchorDecl `json:"anchor"`
++	Data   any        `json:"data,omitempty"`
+ }
+ 
+ // Result is what a handler returns: edits to run, a selection to set, or
+@@ -316,8 +321,8 @@ type Result struct {
+ 	DropPending bool   `json:"dropPending,omitempty"`
+ 	// Deadlines are timer intents' times in ms; the engine schedules them
+ 	// as explicit Timer intents, never a clock read.
+-	Deadlines []int64 `json:"deadlines,omitempty"`
+-	Effects   []EffectDecl `json:"effects,omitempty"`
++	Deadlines []int64        `json:"deadlines,omitempty"`
++	Effects   []EffectDecl   `json:"effects,omitempty"`
+ 	Annotate  []AnnotateDecl `json:"annotate,omitempty"`
+ 	// DropKinds drops the plugin's annotations of these kinds.
+ 	DropKinds []string `json:"dropKinds,omitempty"`
+@@ -372,11 +377,11 @@ type Caret struct {
+ 
+ // Selection is a text range, a node selection, or a cell range.
+ type Selection struct {
+-	Kind        string     `json:"kind"` // text, node, cells
+-	Anchor      Caret      `json:"anchor"`
+-	Head        Caret      `json:"head"`
+-	Node        uint64     `json:"node,omitempty"`
+-	Cells       *CellRange `json:"cells,omitempty"`
++	Kind   string     `json:"kind"` // text, node, cells
++	Anchor Caret      `json:"anchor"`
++	Head   Caret      `json:"head"`
++	Node   uint64     `json:"node,omitempty"`
++	Cells  *CellRange `json:"cells,omitempty"`
+ }
+ 
+ // CellRange selects a table's cells between anchor and head, or whole
+diff --git a/internal/app/jsplugin/services.go b/internal/app/jsplugin/services.go
+index c51a629c..b94ca58d 100644
+--- a/internal/app/jsplugin/services.go
++++ b/internal/app/jsplugin/services.go
+@@ -208,7 +208,14 @@ func (r *ServiceRuntime) Call(ctx context.Context, export string, req any) (any,
+ 	if err != nil {
+ 		return nil, fmt.Errorf("jsplugin: service %s: %s: %w", r.id, export, err)
+ 	}
+-	ctx, cancel := context.WithTimeout(ctx, serviceCallTimeout)
++	timeout := serviceCallTimeout
++	if deadline, ok := ctx.Deadline(); ok {
++		timeout = time.Until(deadline)
++	}
++	if timeout <= 0 {
++		timeout = serviceCallTimeout
++	}
++	ctx, cancel := context.WithTimeout(ctx, timeout)
+ 	defer cancel()
+ 	if r.api != nil {
+ 		r.api.SetContext(ctx)
+@@ -335,6 +342,9 @@ func ServiceDecls(p Plugin) ([]ServiceDecl, error) {
+ 		if d.EveryMS < 0 {
+ 			return nil, fmt.Errorf("jsplugin: %s: service %q: negative everyMs", p.ID, d.Handler)
+ 		}
++		if d.TimeoutMS < 0 {
++			return nil, fmt.Errorf("jsplugin: %s: service %q: negative timeoutMs", p.ID, d.Handler)
++		}
+ 		if _, err := b.hook(d.Handler); err != nil {
+ 			return nil, fmt.Errorf("jsplugin: %s: service %q: %w", p.ID, d.Handler, err)
+ 		}
+@@ -383,7 +393,19 @@ func storageValue(rt *moejs.Runtime, v any) any {
+ 				in[i] = reflect.ValueOf(a)
+ 			}
+ 		}
+-		out := fn.Call(in)
++		var out []reflect.Value
++		var callErr error
++		func() {
++			defer func() {
++				if r := recover(); r != nil {
++					callErr = fmt.Errorf("jsplugin: storage call %s: %v", fn.Type(), r)
++				}
++			}()
++			out = fn.Call(in)
++		}()
++		if callErr != nil {
++			return moejs.Undefined(), callErr
++		}
+ 		n := len(out)
+ 		if n > 0 && fn.Type().Out(n-1) == errorType {
+ 			if !out[n-1].IsNil() {
+diff --git a/internal/app/settings/editor.go b/internal/app/settings/editor.go
+index d47e631c..dd623d6a 100644
+--- a/internal/app/settings/editor.go
++++ b/internal/app/settings/editor.go
+@@ -122,6 +122,9 @@ func valid(info policy.OptionInfo, value any) bool {
+ 	case policy.OptionInt:
+ 		v, ok := value.(int)
+ 		return ok && v >= info.Min && v <= info.Max
++	case policy.OptionText:
++		_, ok := value.(string)
++		return ok
+ 	case policy.OptionEnum:
+ 		return slices.Contains(info.Choices, value)
+ 	}
+diff --git a/internal/app/settings/model.go b/internal/app/settings/model.go
+index 8ca8ae6f..3cd9906b 100644
+--- a/internal/app/settings/model.go
++++ b/internal/app/settings/model.go
+@@ -162,6 +162,8 @@ const (
+ 	// and ChangePluginAccessClose returns to its panel.
+ 	ChangePluginAccessOpen
+ 	ChangePluginAccessClose
++	// ChangePluginRun runs one of an installed plugin's services now.
++	ChangePluginRun
+ )
+ 
+ // Change is a complete settings mutation. Only fields selected by Kind are read.
+@@ -182,6 +184,7 @@ type Change struct {
+ 	// acts on. PluginConfirmed marks an install or load the page has shown
+ 	// the capabilities of and the person approved.
+ 	PluginID        string
++	PluginService   string
+ 	PluginInstall   *PluginInstall
+ 	PluginPath      string
+ 	PluginConfirmed bool
+diff --git a/internal/app/settings/persist.go b/internal/app/settings/persist.go
+index 5b4da4c9..20b9047f 100644
+--- a/internal/app/settings/persist.go
++++ b/internal/app/settings/persist.go
+@@ -268,6 +268,12 @@ func parseOption(info policy.OptionInfo, raw json.RawMessage) (any, bool, error)
+ 			return nil, false, nil
+ 		}
+ 		return value, true, nil
++	case policy.OptionText:
++		var value string
++		if err := json.Unmarshal(raw, &value); err != nil {
++			return nil, false, nil
++		}
++		return value, true, nil
+ 	case policy.OptionEnum:
+ 		return parseChoice(info.Choices, raw)
+ 	case policy.OptionList:
+diff --git a/internal/app/settings/persist_test.go b/internal/app/settings/persist_test.go
+index 4531ad91..c11d6d33 100644
+--- a/internal/app/settings/persist_test.go
++++ b/internal/app/settings/persist_test.go
+@@ -1,12 +1,14 @@
+ package settings
+ 
+ import (
++	"encoding/json"
+ 	"errors"
+ 	"maps"
+ 	"testing"
+ 
+ 	"github.com/caelyreth/incipit/internal/app/fonts"
+ 	"github.com/caelyreth/incipit/internal/app/keymap"
++	"github.com/caelyreth/incipit/internal/editor/policy"
+ )
+ 
+ func TestSettingsRoundTrip(t *testing.T) {
+@@ -98,3 +100,20 @@ func TestDecodeNewerVersionReturnsErrNewerVersion(t *testing.T) {
+ 		t.Fatalf("err = %v, want ErrNewerVersion", err)
+ 	}
+ }
++
++func TestTextOptionParsesAndValidates(t *testing.T) {
++	info := policy.OptionInfo{Kind: policy.OptionText}
++	value, ok, err := parseOption(info, json.RawMessage(`"a token"`))
++	if err != nil || !ok || value != "a token" {
++		t.Fatalf("parseOption = %#v, %v, %v", value, ok, err)
++	}
++	if !valid(info, "a token") {
++		t.Fatal("a string is not a valid text value")
++	}
++	if valid(info, true) {
++		t.Fatal("a bool is a valid text value")
++	}
++	if _, ok, _ := parseOption(info, json.RawMessage(`3`)); ok {
++		t.Fatal("a number parsed as text")
++	}
++}
+diff --git a/internal/app/settings/plugins.go b/internal/app/settings/plugins.go
+index 59587107..4eef7e73 100644
+--- a/internal/app/settings/plugins.go
++++ b/internal/app/settings/plugins.go
+@@ -13,6 +13,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/caelyreth/incipit/internal/app/jsplugin"
++	"github.com/caelyreth/incipit/internal/app/phrases"
+ 	"github.com/caelyreth/incipit/internal/app/plugins"
+ 	"github.com/caelyreth/incipit/internal/editor/policy"
+ 	"github.com/caelyreth/incipit/locales"
+@@ -106,12 +107,21 @@ type PluginDetail struct {
+ 	Enabled     bool
+ 	Granted     plugins.Capabilities
+ 	Options     []Option
++	Services    []PluginService
+ 	Showcase    *policy.Showcase
+ 	// RunsWhileHidden is true when one of its services keeps running while
+ 	// the window is hidden.
+ 	RunsWhileHidden bool
+ }
+ 
++// PluginService is one async service a plugin declares, as its panel
++// offers it: a label to run it now, and whether it runs while hidden.
++type PluginService struct {
++	Handler         string
++	Label           string
++	RunsWhileHidden bool
++}
++
+ // PluginsData is the Plugins page's declarative snapshot.
+ type PluginsData struct {
+ 	// Available is false when the build has no plugin host.
+@@ -154,6 +164,11 @@ func RemovePlugin(id string) Change {
+ 	return Change{Kind: ChangePluginRemove, PluginID: id}
+ }
+ 
++// RunPluginService runs one of a plugin's services now.
++func RunPluginService(id, service string) Change {
++	return Change{Kind: ChangePluginRun, PluginID: id, PluginService: service}
++}
++
+ // InstallPlugin installs one release of a registry entry. A release asking
+ // capabilities the installed plugin was not granted waits for approval
+ // first.
+@@ -574,6 +589,17 @@ func (s State) pluginDetail(item plugins.Installed) PluginDetail {
+ 		},
+ 		RunsWhileHidden: s.pluginRunsWhileHidden(item),
+ 	}
++	for _, decl := range pluginServiceList(item) {
++		label := phrases.Text(decl.Label)
++		if label == decl.Label {
++			label = strings.TrimPrefix(decl.Label, "js."+item.Manifest.ID+".")
++		}
++		detail.Services = append(detail.Services, PluginService{
++			Handler:         decl.Handler,
++			Label:           label,
++			RunsWhileHidden: decl.WhileHidden,
++		})
++	}
+ 	if s.Program == nil {
+ 		return detail
+ 	}
+@@ -636,6 +662,21 @@ func (s State) pluginRunsWhileHidden(item plugins.Installed) bool {
+ 	return hidden
+ }
+ 
++// pluginServiceList reads the services an installed plugin declares.
++func pluginServiceList(item plugins.Installed) []jsplugin.ServiceDecl {
++	source, err := pluginSource(item)
++	if err != nil {
++		return nil
++	}
++	decls, err := serviceDecls(jsplugin.Plugin{
++		ID: item.Manifest.ID, Name: item.Manifest.Name, Source: source,
++	})
++	if err != nil {
++		return nil
++	}
++	return decls
++}
++
+ func pluginSource(item plugins.Installed) (string, error) {
+ 	if item.Dir == "" || item.Manifest.Entry == "" {
+ 		return "", fmt.Errorf("plugin %s: no entry", item.Manifest.ID)
+diff --git a/internal/app/settings/state.go b/internal/app/settings/state.go
+index b6b28d8d..08af4525 100644
+--- a/internal/app/settings/state.go
++++ b/internal/app/settings/state.go
+@@ -109,6 +109,10 @@ func (s *State) Apply(change Change) (Outcome, error) {
+ 		ChangePluginInstall, ChangePluginBrowse, ChangePluginLoad, ChangePluginCancel,
+ 		ChangePluginOpen, ChangePluginClose, ChangePluginAccessOpen, ChangePluginAccessClose:
+ 		return s.applyPlugins(change)
++	case ChangePluginRun:
++		// The window owns the service runtimes; the settings state only
++		// carries the request.
++		return Outcome{Applied: true}, nil
+ 	default:
+ 		return Outcome{}, ErrInvalidChange
+ 	}
+diff --git a/internal/editor/policy/policy.go b/internal/editor/policy/policy.go
+index cf2f44ef..b96abf5c 100644
+--- a/internal/editor/policy/policy.go
++++ b/internal/editor/policy/policy.go
+@@ -108,6 +108,7 @@ const (
+ 	OptionEnum
+ 	OptionInt
+ 	OptionList
++	OptionText
+ )
+ 
+ // Choice is one value of an enum or list domain.
+@@ -186,6 +187,11 @@ func Int(id string, def, lo, hi int, settings ...Setting) *Opt[int] {
+ 	return &Opt[int]{id: id, def: def, kind: OptionInt, lo: lo, hi: hi, meta: apply(settings)}
+ }
+ 
++// Text declares a free-form string option.
++func Text(id, def string, settings ...Setting) *Opt[string] {
++	return &Opt[string]{id: id, def: def, kind: OptionText, meta: apply(settings)}
++}
++
+ // List declares an option holding a subset of domain.
+ func List[T comparable](id string, def []T, domain []Choice[T], settings ...Setting) *ListOpt[T] {
+ 	return &ListOpt[T]{id: id, def: def, domain: domain, meta: apply(settings)}
+diff --git a/internal/ui/settings/editor.go b/internal/ui/settings/editor.go
+index d758d3b7..8b78fc65 100644
+--- a/internal/ui/settings/editor.go
++++ b/internal/ui/settings/editor.go
+@@ -218,5 +218,40 @@ func (s *State) optionControl(c *ui.Context, semantic theme.Theme, option appset
+ 			Decrease: func() { s.apply(appsettings.SetOption(option.Key, max(option.Min, value-step))) },
+ 			Increase: func() { s.apply(appsettings.SetOption(option.Key, min(option.Max, value+step))) },
+ 		}.View(c, semantic)
++	case policy.OptionText:
++		value, _ := option.Value.(string)
++		if s.textDrafts == nil {
++			s.textDrafts = map[string]string{}
++		}
++		draft, ok := s.textDrafts[option.Key]
++		if !ok {
++			draft = value
++		}
++		save := func() {
++			s.textDrafts[option.Key] = draft
++			s.apply(appsettings.SetOption(option.Key, draft))
++		}
++		ui.Row(c).AlignItems(ui.Center).Gap(theme.Space08.DIPs(components.UIFontSize(c))).Children(func() {
++			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
++				components.TextField{
++					Key:       key,
++					Label:     label,
++					Value:     &draft,
++					ClearIcon: components.IconClose.SVG(),
++					Animate:   animate,
++					Submit:    save,
++					Changed:   func() { s.textDrafts[option.Key] = draft },
++				}.View(c, semantic)
++			})
++			components.Button{
++				Key:      key + "-save",
++				Label:    locales.Save(),
++				Style:    components.OutlinedButton,
++				Size:     components.CompactButton,
++				Disabled: !option.Applies,
++				Animate:  animate,
++				Action:   save,
++			}.View(c, semantic)
++		})
+ 	}
+ }
+diff --git a/internal/ui/settings/plugins.go b/internal/ui/settings/plugins.go
+index 8a37dd69..70a9456b 100644
+--- a/internal/ui/settings/plugins.go
++++ b/internal/ui/settings/plugins.go
+@@ -380,6 +380,43 @@ func (s *State) pluginPanel(c *ui.Context, semantic theme.Theme, sec Section) {
+ 		})
+ 	}
+ 
++	if len(detail.Services) > 0 {
++		ui.Column(c).WidthPercent(100).Padding(sectionGap, 0, 0, 0).Gap(theme.Space08.DIPs(scale)).Children(func() {
++			components.SectionHeader{Label: locales.PluginsServices()}.View(c, semantic)
++			components.SettingGroup{
++				Key: "plugin-services-" + detail.ID, Label: locales.PluginsServices(),
++				Children: func() {
++					for i, service := range detail.Services {
++						label := service.Label
++						if label == "" {
++							label = service.Handler
++						}
++						description := ""
++						if service.RunsWhileHidden {
++							description = locales.PluginsRunsWhileHidden()
++						}
++						components.SettingRow{
++							Label: label, Description: description, Last: i == len(detail.Services)-1,
++							Control: func() {
++								components.Button{
++									Key:      "plugin-service-run-" + detail.ID + "-" + service.Handler,
++									Label:    locales.PluginsRunNow(),
++									Style:    components.OutlinedButton,
++									Size:     components.CompactButton,
++									Disabled: !detail.Enabled,
++									Animate:  animate,
++									Action: func() {
++										s.apply(appsettings.RunPluginService(detail.ID, service.Handler))
++									},
++								}.View(c, semantic)
++							},
++						}.View(c, semantic)
++					}
++				},
++			}.View(c, semantic)
++		})
++	}
++
+ 	if detail.Showcase != nil {
+ 		ui.Column(c).WidthPercent(100).Padding(sectionGap, 0, 0, 0).Children(func() {
+ 			s.policyShowcase(c, semantic, appsettings.Policy{
+diff --git a/internal/ui/settings/plugins_showcase_test.go b/internal/ui/settings/plugins_showcase_test.go
+index c247b753..6447b839 100644
+--- a/internal/ui/settings/plugins_showcase_test.go
++++ b/internal/ui/settings/plugins_showcase_test.go
+@@ -3,6 +3,7 @@ package settings
+ import (
+ 	"os"
+ 	"path/filepath"
++	"slices"
+ 	"testing"
+ 	"time"
+ 
+@@ -35,6 +36,8 @@ func syncPolicy() *policy.Policy {
+ 			{Value: "manual", Label: "仅手动"},
+ 		}, policy.Label("同步频率"))
+ 		policy.Get(p, freq)
++		token := policy.Text("token", "", policy.Label("MCP token"), policy.Description("The raw Weiyun MCP token."))
++		policy.Get(p, token)
+ 	}, policy.Label("云同步"), policy.Description("把笔记本同步到云端"))
+ }
+ 
+@@ -65,7 +68,8 @@ func TestShowcaseChinesePlugins(t *testing.T) {
+ 	t.Cleanup(func() { manifest.Plugins = before })
+ 
+ 	syncDir := pluginDir(t, `export function build(host) {
+-  host.service({ handler: "sync", everyMs: 30000, whileHidden: true });
++  host.option({ id: "token", kind: "text", default: "", label: "MCP token", description: "The raw Weiyun MCP token." });
++  host.service({ handler: "sync", everyMs: 30000, whileHidden: true, label: "Sync now", timeoutMs: 300000 });
+ }
+ export async function sync() {}`)
+ 	aiDir := pluginDir(t, `export function build(host) {}
+@@ -136,6 +140,12 @@ export async function predict(req) { return { text: "" }; }`)
+ 	}
+ 	tester.Advance(time.Second)
+ 	tester.Frame()
++	texts := tester.Texts()
++	for _, want := range []string{"MCP token", locales.PluginsServices(), locales.PluginsRunNow()} {
++		if !slices.Contains(texts, want) {
++			t.Fatalf("plugin panel is missing %q: %v", want, texts)
++		}
++	}
+ 	shootPlugins(t, tester, "zh-plugin-panel-sync")
+ 
+ 	if access, ok := tester.AccessByRole(ui.RoleButton, locales.PluginsAccess()); ok {
+diff --git a/internal/ui/settings/state.go b/internal/ui/settings/state.go
+index 240a883a..17092886 100644
+--- a/internal/ui/settings/state.go
++++ b/internal/ui/settings/state.go
+@@ -81,6 +81,9 @@ type State struct {
+ 	keyConflict *keyConflict
+ 	// pluginPath is the folder the Plugins page's developer row loads.
+ 	pluginPath string
++	// textDrafts are free-form option values being edited, by option key;
++	// a draft is applied by its Save button or Enter.
++	textDrafts map[string]string
+ 	// recorders is what each open or closing recorder shows, by host.
+ 	recorders map[string]recorderView
+ 	// reported is the recording last told to Recording.
+diff --git a/internal/ui/window/plugin_settings_test.go b/internal/ui/window/plugin_settings_test.go
+new file mode 100644
+index 00000000..ae441611
+--- /dev/null
++++ b/internal/ui/window/plugin_settings_test.go
+@@ -0,0 +1,34 @@
++package window
++
++import (
++	"testing"
++
++	"github.com/caelyreth/incipit/internal/app/manifest"
++	appsettings "github.com/caelyreth/incipit/internal/app/settings"
++	"github.com/caelyreth/incipit/internal/editor/policy"
++)
++
++func TestPluginSettingsCarryEffectiveValues(t *testing.T) {
++	before := manifest.Plugins
++	t.Cleanup(func() { manifest.Plugins = before })
++	manifest.Plugins = []*policy.Policy{policy.Define("js.settings", func(p *policy.P) {
++		policy.Get(p, policy.Text("token", "default"))
++		policy.Get(p, policy.Bool("auto", true))
++	})}
++	values := policy.Values{"js.settings.token": "chosen"}
++	program, err := manifest.Compile(values, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	app := &AppState{Product: appsettings.State{Program: program, Policy: values}}
++	got := app.pluginSettings("settings")
++	if got["token"] != "chosen" {
++		t.Fatalf("token = %#v", got["token"])
++	}
++	if got["auto"] != true {
++		t.Fatalf("auto = %#v", got["auto"])
++	}
++	if _, ok := got["enabled"]; ok {
++		t.Fatalf("the switch leaked into settings: %#v", got)
++	}
++}
+diff --git a/internal/ui/window/plugins.go b/internal/ui/window/plugins.go
+index 8efe2ca9..75dcdc42 100644
+--- a/internal/ui/window/plugins.go
++++ b/internal/ui/window/plugins.go
+@@ -32,7 +32,6 @@ func openPluginService(userData string) *plugins.ServiceImpl {
+ // back to the built-ins alone, so a broken plugin never takes the editor
+ // down.
+ func (a *AppState) syncPlugins() {
+-	a.syncPluginServices()
+ 	service := a.Product.Plugins
+ 	if service == nil {
+ 		return
+@@ -62,6 +61,7 @@ func (a *AppState) syncPlugins() {
+ 		}
+ 	}
+ 	a.Product.Program = prog
++	a.syncPluginServices()
+ }
+ 
+ func isPluginChange(kind appsettings.ChangeKind) bool {
+diff --git a/internal/ui/window/services.go b/internal/ui/window/services.go
+index 23cd3e5d..422d216d 100644
+--- a/internal/ui/window/services.go
++++ b/internal/ui/window/services.go
+@@ -8,6 +8,7 @@ import (
+ 	"log"
+ 	"os"
+ 	"path/filepath"
++	"reflect"
+ 	"slices"
+ 	"strings"
+ 	"sync"
+@@ -44,16 +45,18 @@ func (r serviceRuntimeAdapter) Close() { r.rt.Close() }
+ // serviceSpec is what the host needs of an enabled plugin: its identity,
+ // its module, and the capabilities the user granted.
+ type serviceSpec struct {
+-	id      string
+-	name    string
+-	source  string
+-	network []string
+-	storage bool
++	id       string
++	name     string
++	source   string
++	network  []string
++	storage  bool
++	settings map[string]any
+ }
+ 
+ func (s serviceSpec) equal(other serviceSpec) bool {
+ 	return s.id == other.id && s.name == other.name && s.source == other.source &&
+-		s.storage == other.storage && slices.Equal(s.network, other.network)
++		s.storage == other.storage && slices.Equal(s.network, other.network) &&
++		reflect.DeepEqual(s.settings, other.settings)
+ }
+ 
+ // serviceHeartbeatInterval is how often hidden WhileHidden services run.
+@@ -63,7 +66,11 @@ const serviceHeartbeatInterval = 5 * time.Minute
+ 
+ // serviceBackgroundTimeout bounds one hidden heartbeat call, so a slow
+ // plugin cannot stall the batch for long.
+-const serviceBackgroundTimeout = 10 * time.Second
++const serviceBackgroundTimeout = 60 * time.Second
++
++// serviceDefaultTimeout is one foreground service call's budget when its
++// declaration names none.
++const serviceDefaultTimeout = 30 * time.Second
+ 
+ // serviceSheet is one sheet as storage.snapshot() reports it. Root and
+ // Blocks carry node handles in the calling plugin's id space, seeded by
+@@ -88,6 +95,7 @@ type serviceBlock struct {
+ type serviceTicker struct {
+ 	handler     string
+ 	everyMS     int64
++	timeout     time.Duration
+ 	whileHidden bool
+ 	wake        chan struct{}
+ 
+@@ -174,8 +182,33 @@ func newServiceHost(app *AppState) *serviceHost {
+ 			// serviceSheetsFor(spec.id), so its handles match DecodeOps.
+ 			storage = map[string]any{"storage": map[string]any{
+ 				"snapshot": func() any { return snapshot() },
++				"sheets":   func() any { return host.app.serviceSheets() },
++				"read": func(id any) (any, error) {
++					return host.app.serviceReadDoc(id)
++				},
++				"write": func(id any, document any) error {
++					return host.app.serviceWriteDoc(id, document)
++				},
++				"create": func(document any) (any, error) {
++					return host.app.serviceCreateDoc(document)
++				},
++				"delete": func(id any) error {
++					return host.app.serviceDeleteSheet(id)
++				},
++				"createText": func(title, text string) (any, error) {
++					return host.app.serviceCreateText(title, text)
++				},
++				"writeText": func(id any, text string) error {
++					return host.app.serviceWriteText(id, text)
++				},
+ 			}}
+ 		}
++		if storage == nil {
++			storage = map[string]any{}
++		}
++		// Settings are the plugin's own option values, effective ones:
++		// the person's choice or its default.
++		storage["settings"] = spec.settings
+ 		// Every plugin gets a private data store, no grant needed: it
+ 		// reaches only its own area.
+ 		if svc := host.app.Product.Plugins; svc != nil {
+@@ -320,6 +353,10 @@ func (p *servicePlugin) has(host *serviceHost, export string) (bool, error) {
+ }
+ 
+ func (p *servicePlugin) callExport(host *serviceHost, export string, req any) (any, error) {
++	return p.callExportContext(p.ctx, host, export, req)
++}
++
++func (p *servicePlugin) callExportContext(ctx context.Context, host *serviceHost, export string, req any) (any, error) {
+ 	p.call.Lock()
+ 	defer p.call.Unlock()
+ 	if p.closed.Load() {
+@@ -329,11 +366,11 @@ func (p *servicePlugin) callExport(host *serviceHost, export string, req any) (a
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return rt.Call(p.ctx, export, req)
++	return rt.Call(ctx, export, req)
+ }
+ 
+ // tick runs a scheduled call with the plugin's call slot held.
+-func (p *servicePlugin) tick(host *serviceHost, handler string, req any) {
++func (p *servicePlugin) tick(host *serviceHost, handler string, req any, timeout time.Duration) {
+ 	defer p.call.Unlock()
+ 	if p.closed.Load() {
+ 		return
+@@ -343,7 +380,9 @@ func (p *servicePlugin) tick(host *serviceHost, handler string, req any) {
+ 		log.Printf("plugin %s: service %s: %v", p.spec.id, handler, err)
+ 		return
+ 	}
+-	res, err := rt.Call(p.ctx, handler, req)
++	ctx, cancel := context.WithTimeout(p.ctx, timeout)
++	defer cancel()
++	res, err := rt.Call(ctx, handler, req)
+ 	if err != nil {
+ 		if p.ctx.Err() == nil {
+ 			log.Printf("plugin %s: service %s: %v", p.spec.id, handler, err)
+@@ -455,9 +494,14 @@ func (h *serviceHost) schedule(p *servicePlugin) {
+ 		if decl.EveryMS <= 0 || decl.Handler == "" {
+ 			continue
+ 		}
++		timeout := serviceDefaultTimeout
++		if decl.TimeoutMS > 0 {
++			timeout = time.Duration(decl.TimeoutMS) * time.Millisecond
++		}
+ 		t := &serviceTicker{
+ 			handler:     decl.Handler,
+ 			everyMS:     decl.EveryMS,
++			timeout:     timeout,
+ 			whileHidden: decl.WhileHidden,
+ 			wake:        make(chan struct{}, 1),
+ 		}
+@@ -525,7 +569,7 @@ func (h *serviceHost) tick(p *servicePlugin, t *serviceTicker) {
+ 		// The request shape is the host's convention:
+ 		// {"sheets": [notebook sheet ids], "hidden": bool}.
+ 		req := map[string]any{"sheets": h.app.serviceSheetIDs(), "hidden": hidden}
+-		go p.tick(h, t.handler, req)
++		go p.tick(h, t.handler, req, t.timeout)
+ 	})
+ }
+ 
+@@ -613,7 +657,8 @@ func (h *serviceHost) beat(ctx context.Context) {
+ 		if ctx.Err() != nil {
+ 			return
+ 		}
+-		target.p.beat(h, ctx, target.t.handler, req, serviceBackgroundTimeout)
++		timeout := min(target.t.timeout, serviceBackgroundTimeout)
++		target.p.beat(h, ctx, target.t.handler, req, timeout)
+ 	}
+ }
+ 
+@@ -715,7 +760,7 @@ func (a *AppState) syncPluginServices() {
+ 		a.closePluginServices()
+ 		return
+ 	}
+-	specs := serviceSpecs(service)
++	specs := a.serviceSpecs(service)
+ 	if a.services == nil {
+ 		if len(specs) == 0 {
+ 			return
+@@ -728,6 +773,34 @@ func (a *AppState) syncPluginServices() {
+ 	a.services.sync(specs)
+ }
+ 
++// runPluginService runs one declared service now, from its panel.
++func (a *AppState) runPluginService(id, handler string) {
++	if a.services == nil || handler == "" {
++		return
++	}
++	p := a.services.plugin(id)
++	if p == nil || p.closed.Load() {
++		return
++	}
++	if p.spec.storage {
++		p.setStorage(a.serviceSheetsFor(id))
++	}
++	req := map[string]any{"sheets": a.serviceSheetIDs(), "hidden": a.windowHidden.Load()}
++	timeout := 5 * time.Minute
++	for _, t := range p.tickersSnapshot() {
++		if t.handler == handler && t.timeout > timeout {
++			timeout = t.timeout
++		}
++	}
++	go func() {
++		ctx, cancel := context.WithTimeout(p.ctx, timeout)
++		defer cancel()
++		if _, err := p.callExportContext(ctx, a.services, handler, req); err != nil && p.ctx.Err() == nil {
++			log.Printf("plugin %s: service %s: %v", id, handler, err)
++		}
++	}()
++}
++
+ func (a *AppState) closePluginServices() {
+ 	if a.services == nil {
+ 		return
+@@ -736,7 +809,7 @@ func (a *AppState) closePluginServices() {
+ 	a.services = nil
+ }
+ 
+-func serviceSpecs(service plugins.Service) []serviceSpec {
++func (a *AppState) serviceSpecs(service plugins.Service) []serviceSpec {
+ 	if !service.Config().Enabled {
+ 		return nil
+ 	}
+@@ -752,16 +825,48 @@ func serviceSpecs(service plugins.Service) []serviceSpec {
+ 			continue
+ 		}
+ 		specs = append(specs, serviceSpec{
+-			id:      inst.Manifest.ID,
+-			name:    inst.Manifest.Name,
+-			source:  string(source),
+-			network: slices.Clone(inst.Granted.Network),
+-			storage: inst.Granted.Storage,
++			id:       inst.Manifest.ID,
++			name:     inst.Manifest.Name,
++			source:   string(source),
++			network:  slices.Clone(inst.Granted.Network),
++			storage:  inst.Granted.Storage,
++			settings: a.pluginSettings(inst.Manifest.ID),
+ 		})
+ 	}
+ 	return specs
+ }
+ 
++// pluginSettings are a plugin policy's effective option values, by the
++// option id the module declares.
++func (a *AppState) pluginSettings(id string) map[string]any {
++	out := map[string]any{}
++	if a == nil || a.Product.Program == nil {
++		return out
++	}
++	policyID := "js." + id
++	prefix := policyID + "."
++	for _, info := range a.Product.Program.Catalog().Policies {
++		if info.ID != policyID {
++			continue
++		}
++		for _, option := range info.Options {
++			if !strings.HasPrefix(option.Key, prefix) {
++				continue
++			}
++			key := strings.TrimPrefix(option.Key, prefix)
++			if key == "enabled" {
++				continue
++			}
++			if value, ok := a.Product.Policy[option.Key]; ok {
++				out[key] = value
++			} else {
++				out[key] = option.Default
++			}
++		}
++	}
++	return out
++}
++
+ func pluginEntrySource(inst plugins.Installed) ([]byte, error) {
+ 	entry := filepath.Clean(inst.Manifest.Entry)
+ 	if entry == "." || entry == ".." || filepath.IsAbs(entry) ||
+diff --git a/internal/ui/window/services_test.go b/internal/ui/window/services_test.go
+index d9b0c322..ce99fa9b 100644
+--- a/internal/ui/window/services_test.go
++++ b/internal/ui/window/services_test.go
+@@ -388,7 +388,7 @@ func TestServiceSpecsUseEnabledPluginsAndGrantedCapabilities(t *testing.T) {
+ 			},
+ 		},
+ 	}
+-	specs := serviceSpecs(service)
++	specs := (&AppState{}).serviceSpecs(service)
+ 	if len(specs) != 1 {
+ 		t.Fatalf("specs = %+v", specs)
+ 	}
+@@ -401,7 +401,7 @@ func TestServiceSpecsUseEnabledPluginsAndGrantedCapabilities(t *testing.T) {
+ 	}
+ 
+ 	service.config.Enabled = false
+-	if specs := serviceSpecs(service); len(specs) != 0 {
++	if specs := (&AppState{}).serviceSpecs(service); len(specs) != 0 {
+ 		t.Fatalf("specs with the host off = %+v", specs)
+ 	}
+ }
+diff --git a/internal/ui/window/state.go b/internal/ui/window/state.go
+index 2c1b0737..303ad89d 100644
+--- a/internal/ui/window/state.go
++++ b/internal/ui/window/state.go
+@@ -508,6 +508,10 @@ func (a *AppState) refreshSettingsData() {
+ 	a.Settings.Languages, a.Settings.Language, a.Settings.SetLanguage = mygo.App.Languages(), a.language, a.chooseLanguage
+ 	a.bindUpdaterSettings()
+ 	a.Settings.Apply = func(change appsettings.Change) {
++		if change.Kind == appsettings.ChangePluginRun {
++			a.runPluginService(change.PluginID, change.PluginService)
++			return
++		}
+ 		outcome, err := a.Product.Apply(change)
+ 		if err != nil {
+ 			a.fail(locales.CouldntChangeSetting(), err)
+@@ -518,6 +522,7 @@ func (a *AppState) refreshSettingsData() {
+ 				a.syncPlugins()
+ 			}
+ 			a.applyPolicy()
++			a.syncPluginServices()
+ 		}
+ 		if outcome.KeymapChanged {
+ 			a.syncMenu()
+diff --git a/internal/ui/window/vault.go b/internal/ui/window/vault.go
+new file mode 100644
+index 00000000..5a8d3c7d
+--- /dev/null
++++ b/internal/ui/window/vault.go
+@@ -0,0 +1,440 @@
++package window
++
++import (
++	"encoding/json"
++	"errors"
++	"fmt"
++	"time"
++
++	"github.com/caelyreth/incipit/internal/app/library"
++	"github.com/caelyreth/incipit/internal/app/markdown"
++	"github.com/caelyreth/incipit/internal/editor/doc"
++	"github.com/caelyreth/incipit/internal/editor/engine"
++	"github.com/caelyreth/incipit/internal/editor/profile"
++	"github.com/caelyreth/incipit/internal/editor/store"
++	"github.com/caelyreth/incipit/internal/editor/vocab"
++)
++
++// The vault globals a plugin's service sees: the notebook as sheets of
++// opaque documents. A plugin syncs documents without understanding their
++// nodes, and the host reads and writes them through the editor's own store
++// format, so marks, tables, figures and unknown fields survive a round
++// trip.
++
++// serviceSheetInfo is one sheet as storage.sheets() reports it.
++type serviceSheetInfo struct {
++	ID        int64  `json:"id"`
++	Title     string `json:"title"`
++	CreatedMs int64  `json:"createdMs"`
++	UpdatedMs int64  `json:"updatedMs"`
++}
++
++// serviceDocument is one sheet's document: its root id, id seed and stored
++// rows. It is JSON-ready; a row's byte fields travel as base64.
++type serviceDocument struct {
++	Version int         `json:"version"`
++	Root    uint64      `json:"root"`
++	Seed    uint64      `json:"seed"`
++	Rows    []store.Row `json:"rows"`
++}
++
++// serviceSheets lists the notebook's live sheets for a plugin.
++func (a *AppState) serviceSheets() []serviceSheetInfo {
++	if a == nil || a.library == nil {
++		return nil
++	}
++	sessions := a.sessionsBySheet()
++	sheets := a.library.Live()
++	out := make([]serviceSheetInfo, 0, len(sheets))
++	for _, sheet := range sheets {
++		session, ok := sessions[sheet.ID]
++		if !ok {
++			continue
++		}
++		out = append(out, serviceSheetInfo{
++			ID:        int64(sheet.ID),
++			Title:     session.summary.Title,
++			CreatedMs: sheet.Created.UnixMilli(),
++			UpdatedMs: sheet.Updated.UnixMilli(),
++		})
++	}
++	return out
++}
++
++// serviceReadDoc returns one sheet's document.
++func (a *AppState) serviceReadDoc(rawID any) (map[string]any, error) {
++	id, err := serviceID(rawID)
++	if err != nil {
++		return nil, err
++	}
++	value, err := onUIValue(a, func() (any, error) {
++		session, ok := a.sessionFor(library.SheetID(id))
++		if !ok {
++			return nil, fmt.Errorf("no sheet %d", id)
++		}
++		snap, err := a.sessionSnapshot(session)
++		if err != nil {
++			return nil, err
++		}
++		document := serviceDocument{
++			Version: 1,
++			Root:    uint64(snap.Root().ID()),
++			Seed:    snap.Seed(),
++			Rows:    store.Rows(snap),
++		}
++		return jsonReady(document), nil
++	})
++	if err != nil {
++		return nil, err
++	}
++	document, _ := value.(map[string]any)
++	return document, nil
++}
++
++// serviceWriteDoc replaces one sheet's document.
++func (a *AppState) serviceWriteDoc(rawID any, raw any) error {
++	id, err := serviceID(rawID)
++	if err != nil {
++		return err
++	}
++	_, err = onUIValue(a, func() (any, error) {
++		session, ok := a.sessionFor(library.SheetID(id))
++		if !ok {
++			return nil, fmt.Errorf("no sheet %d", id)
++		}
++		next, err := decodeServiceDocument(raw)
++		if err != nil {
++			return nil, err
++		}
++		return nil, a.replaceSessionDoc(session, next)
++	})
++	return err
++}
++
++// serviceCreateDoc makes a sheet holding a document and returns it.
++func (a *AppState) serviceCreateDoc(raw any) (serviceSheetInfo, error) {
++	value, err := onUIValue(a, func() (any, error) {
++		next, err := decodeServiceDocument(raw)
++		if err != nil {
++			return nil, err
++		}
++		id, err := a.Workspace.NewPage()
++		if err != nil {
++			return nil, err
++		}
++		session, ok := a.sessions[id]
++		if !ok {
++			return nil, errors.New("new page has no session")
++		}
++		if err := a.replaceSessionDoc(session, next); err != nil {
++			_ = a.discardUnfiledPage(id, err)
++			return nil, err
++		}
++		if err := a.library.AddSheet(library.SheetID(session.key), library.Inbox, time.Now()); err != nil {
++			_ = a.discardUnfiledPage(id, err)
++			return nil, err
++		}
++		a.summarize()
++		a.libraryChanged()
++		return a.sheetInfoFor(session), nil
++	})
++	if err != nil {
++		return serviceSheetInfo{}, err
++	}
++	info, _ := value.(serviceSheetInfo)
++	return info, nil
++}
++
++// serviceCreateText makes a sheet from Markdown text and returns it.
++func (a *AppState) serviceCreateText(title, text string) (serviceSheetInfo, error) {
++	value, err := onUIValue(a, func() (any, error) {
++		id, err := a.Workspace.NewPage()
++		if err != nil {
++			return nil, err
++		}
++		session, ok := a.sessions[id]
++		if !ok {
++			return nil, errors.New("new page has no session")
++		}
++		if err := a.writeSessionText(session, text); err != nil {
++			_ = a.discardUnfiledPage(id, err)
++			return nil, err
++		}
++		if err := a.library.AddSheet(library.SheetID(session.key), library.Inbox, time.Now()); err != nil {
++			_ = a.discardUnfiledPage(id, err)
++			return nil, err
++		}
++		a.summarize()
++		a.libraryChanged()
++		info := a.sheetInfoFor(session)
++		if info.Title == "" {
++			info.Title = title
++		}
++		return info, nil
++	})
++	if err != nil {
++		return serviceSheetInfo{}, err
++	}
++	info, _ := value.(serviceSheetInfo)
++	return info, nil
++}
++
++// serviceWriteText replaces one sheet's content with Markdown text.
++func (a *AppState) serviceWriteText(rawID any, text string) error {
++	id, err := serviceID(rawID)
++	if err != nil {
++		return err
++	}
++	_, err = onUIValue(a, func() (any, error) {
++		session, ok := a.sessionFor(library.SheetID(id))
++		if !ok {
++			return nil, fmt.Errorf("no sheet %d", id)
++		}
++		if err := a.writeSessionText(session, text); err != nil {
++			return nil, err
++		}
++		a.summarize()
++		return nil, nil
++	})
++	return err
++}
++
++// serviceDeleteSheet removes one sheet for good, through the trash as the
++// field does.
++func (a *AppState) serviceDeleteSheet(rawID any) error {
++	id, err := serviceID(rawID)
++	if err != nil {
++		return err
++	}
++	_, err = onUIValue(a, func() (any, error) {
++		session, ok := a.sessionFor(library.SheetID(id))
++		if !ok {
++			return nil, fmt.Errorf("no sheet %d", id)
++		}
++		sheet := library.SheetID(session.key)
++		if err := a.library.TrashSheet(sheet, time.Now()); err != nil {
++			return nil, err
++		}
++		if err := a.library.DeleteSheet(sheet); err != nil {
++			return nil, err
++		}
++		a.discard([]library.SheetID{sheet})
++		return nil, nil
++	})
++	return err
++}
++
++func (a *AppState) sheetInfoFor(session *sheetSession) serviceSheetInfo {
++	info := serviceSheetInfo{
++		ID:        int64(session.key),
++		Title:     session.summary.Title,
++		CreatedMs: time.Now().UnixMilli(),
++		UpdatedMs: time.Now().UnixMilli(),
++	}
++	if sheet, ok := a.library.Sheet(library.SheetID(session.key)); ok {
++		info.CreatedMs = sheet.Created.UnixMilli()
++		info.UpdatedMs = sheet.Updated.UnixMilli()
++	}
++	return info
++}
++
++func (a *AppState) sessionSnapshot(session *sheetSession) (*doc.Snapshot, error) {
++	if session.engine == nil {
++		engine, err := a.openEngine(session)
++		if err != nil {
++			return nil, err
++		}
++		session.engine = engine
++	}
++	return session.engine.Snapshot(), nil
++}
++
++// replaceSessionDoc swaps a session's whole document for next's blocks.
++func (a *AppState) replaceSessionDoc(session *sheetSession, next *doc.Snapshot) error {
++	engine, err := a.sessionEngine(session)
++	if err != nil {
++		return err
++	}
++	nodes := freshBlocks(next.Root())
++	if len(nodes) == 0 {
++		nodes = []*doc.Node{profile.NewParagraph()}
++	}
++	return a.applyDocumentNodes(session, engine, nodes)
++}
++
++// writeSessionText swaps a session's document for parsed Markdown.
++func (a *AppState) writeSessionText(session *sheetSession, text string) error {
++	engine, err := a.sessionEngine(session)
++	if err != nil {
++		return err
++	}
++	slice, ok := markdown.Parse(text)
++	var nodes []*doc.Node
++	if ok && len(slice.Nodes) > 0 {
++		nodes = slice.Nodes
++	} else {
++		nodes = []*doc.Node{profile.NewParagraph(doc.TextItem(text, nil))}
++	}
++	return a.applyDocumentNodes(session, engine, nodes)
++}
++
++func (a *AppState) sessionEngine(session *sheetSession) (*engine.Engine, error) {
++	if session.engine == nil {
++		opened, err := a.openEngine(session)
++		if err != nil {
++			return nil, err
++		}
++		session.engine = opened
++	}
++	return session.engine, nil
++}
++
++func (a *AppState) applyDocumentNodes(session *sheetSession, engine *engine.Engine, nodes []*doc.Node) error {
++	root := engine.Snapshot().Root()
++	var remove []doc.ID
++	for _, slot := range root.Slots() {
++		if slot.IsInline() {
++			continue
++		}
++		for _, child := range slot.Children() {
++			remove = append(remove, child.ID())
++		}
++	}
++	var ops []doc.Op
++	if len(remove) > 0 {
++		ops = append(ops, doc.Remove{IDs: remove})
++	}
++	ops = append(ops, doc.Insert{Parent: root.ID(), Slot: 0, Index: 0, Nodes: nodes})
++	a.nextView++
++	view := a.nextView
++	engine.OpenView(view)
++	defer engine.CloseView(view)
++	if _, err := engine.Do(view, vocab.Input{
++		Intent: vocab.Agent{Ops: ops},
++		At:     time.Now(),
++		Class:  doc.OriginAgent,
++	}); err != nil {
++		return err
++	}
++	a.summarize()
++	if a.notebook != nil && !a.notebook.closed {
++		a.savePage(session)
++	}
++	return nil
++}
++
++// serviceID reads a sheet id from a service call: moejs numbers arrive as
++// int64 or float64.
++func serviceID(value any) (int64, error) {
++	switch v := value.(type) {
++	case int64:
++		return v, nil
++	case int:
++		return int64(v), nil
++	case float64:
++		return int64(v), nil
++	case json.Number:
++		n, err := v.Int64()
++		return n, err
++	default:
++		return 0, fmt.Errorf("invalid sheet id %v", value)
++	}
++}
++
++func decodeServiceDocument(raw any) (*doc.Snapshot, error) {
++	encoded, err := json.Marshal(raw)
++	if err != nil {
++		return nil, fmt.Errorf("document: %w", err)
++	}
++	var wire serviceDocument
++	if err := json.Unmarshal(encoded, &wire); err != nil {
++		return nil, fmt.Errorf("document: %w", err)
++	}
++	if wire.Version != 1 {
++		return nil, fmt.Errorf("document: unsupported version %d", wire.Version)
++	}
++	snap, err := store.Load(profile.Schema(), doc.NewInterner(), doc.ID(wire.Root), wire.Seed, wire.Rows)
++	if err != nil {
++		return nil, fmt.Errorf("document: %w", err)
++	}
++	return snap, nil
++}
++
++// freshBlocks copies a snapshot's root blocks as new nodes, with ids the
++// destination page assigns. Marks are re-interned when the transaction
++// takes them.
++func freshBlocks(root *doc.Node) []*doc.Node {
++	var out []*doc.Node
++	for _, slot := range root.Slots() {
++		if slot.IsInline() {
++			continue
++		}
++		for _, child := range slot.Children() {
++			out = append(out, freshNode(child))
++		}
++	}
++	return out
++}
++
++func freshNode(n *doc.Node) *doc.Node {
++	slots := make([]doc.Slot, len(n.Slots()))
++	for i, slot := range n.Slots() {
++		if slot.IsInline() {
++			var items []doc.Item
++			slot.Content().Each(func(_ int, item doc.Item) bool {
++				if item.Node != nil {
++					item.Node = freshNode(item.Node)
++				}
++				items = append(items, item)
++				return true
++			})
++			slots[i] = doc.InlineSlot(items...)
++			continue
++		}
++		var children []*doc.Node
++		for _, child := range slot.Children() {
++			children = append(children, freshNode(child))
++		}
++		slots[i] = doc.BlockSlot(children...)
++	}
++	return doc.NewNode(n.Kind(), n.Attrs(), slots...)
++}
++
++// jsonReady turns a Go value into what moejs carries: JSON's own shapes.
++func jsonReady(value any) any {
++	encoded, err := json.Marshal(value)
++	if err != nil {
++		return nil
++	}
++	var out any
++	if err := json.Unmarshal(encoded, &out); err != nil {
++		return nil
++	}
++	return out
++}
++
++// onUIValue runs fn on the UI thread and waits for its result, so a
++// service's storage call sees the notebook as the field does.
++func onUIValue(a *AppState, fn func() (any, error)) (any, error) {
++	if a == nil {
++		return nil, errors.New("no notebook")
++	}
++	if a.closing.Load() {
++		return nil, errors.New("the notebook is closing")
++	}
++	type result struct {
++		value any
++		err   error
++	}
++	done := make(chan result, 1)
++	a.onUI(func() {
++		value, err := fn()
++		done <- result{value: value, err: err}
++	})
++	select {
++	case out := <-done:
++		return out.value, out.err
++	case <-time.After(10 * time.Second):
++		return nil, errors.New("the notebook did not answer in time")
++	}
++}
+diff --git a/internal/ui/window/vault_test.go b/internal/ui/window/vault_test.go
+new file mode 100644
+index 00000000..ef2ec8c5
+--- /dev/null
++++ b/internal/ui/window/vault_test.go
+@@ -0,0 +1,100 @@
++package window
++
++import (
++	"testing"
++
++	"github.com/caelyreth/incipit/internal/app/library"
++)
++
++func TestServiceVaultCreatesReadsWritesAndDeletesSheets(t *testing.T) {
++	app := serviceTestApp(t)
++
++	status, err := app.serviceCreateText("Weiyun Sync Status", "# Weiyun Sync Status\n\nAll good")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if status.ID == 0 || status.Title != "Weiyun Sync Status" {
++		t.Fatalf("created sheet = %+v", status)
++	}
++
++	document, err := app.serviceReadDoc(status.ID)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if document["version"] != float64(1) || document["root"] == nil || document["rows"] == nil {
++		t.Fatalf("document = %#v", document)
++	}
++
++	copy, err := app.serviceCreateDoc(document)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if copy.ID == 0 || copy.ID == status.ID {
++		t.Fatalf("copied sheet = %+v", copy)
++	}
++	if copy.Title != "Weiyun Sync Status" {
++		t.Fatalf("copied title = %q", copy.Title)
++	}
++
++	if err := app.serviceWriteText(copy.ID, "# Copy\n\nChanged"); err != nil {
++		t.Fatal(err)
++	}
++	found := false
++	for _, sheet := range app.serviceSheets() {
++		if sheet.ID == copy.ID && sheet.Title == "Copy" {
++			found = true
++		}
++	}
++	if !found {
++		t.Fatalf("written sheet not listed as Copy: %+v", app.serviceSheets())
++	}
++
++	if err := app.serviceDeleteSheet(status.ID); err != nil {
++		t.Fatal(err)
++	}
++	for _, sheet := range app.serviceSheets() {
++		if sheet.ID == status.ID {
++			t.Fatalf("deleted sheet still listed: %+v", sheet)
++		}
++	}
++}
++
++func TestServiceVaultWritesAnOpaqueDocument(t *testing.T) {
++	app := serviceTestApp(t)
++	source, err := app.serviceCreateText("Source", "# Source\n\nOne")
++	if err != nil {
++		t.Fatal(err)
++	}
++	target, err := app.serviceCreateText("Target", "# Target\n\nTwo")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if session, ok := app.sessionFor(library.SheetID(target.ID)); ok {
++		if _, err := app.sessionEngine(session); err != nil {
++			t.Fatal(err)
++		}
++	}
++	document, err := app.serviceReadDoc(source.ID)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := app.serviceWriteDoc(target.ID, document); err != nil {
++		t.Fatal(err)
++	}
++	written, err := app.serviceReadDoc(target.ID)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if written["root"] == nil || written["rows"] == nil {
++		t.Fatalf("written document = %#v", written)
++	}
++	found := false
++	for _, sheet := range app.serviceSheets() {
++		if sheet.ID == target.ID && sheet.Title == "Source" {
++			found = true
++		}
++	}
++	if !found {
++		t.Fatalf("target did not take the source's title: %+v", app.serviceSheets())
++	}
++}
+diff --git a/locales/catalog_gen.go b/locales/catalog_gen.go
+index cec65a2b..a77481e5 100644
+--- a/locales/catalog_gen.go
++++ b/locales/catalog_gen.go
+@@ -14268,3 +14268,45 @@ func CommandCloseWindow() string { return In(i18n.Locale()).CommandCloseWindow()
+ func (msgs Messages) CommandCloseWindow() string {
+ 	return Catalog.Format(msgs.locale, "commandCloseWindow", nil)
+ }
++
++// Save says "Save"
++// in the language the app shows.
++//
++// A button that applies an edited value.
++func Save() string { return In(i18n.Locale()).Save() }
++
++// Save says "Save"
++// in the language of msgs.
++//
++// A button that applies an edited value.
++func (msgs Messages) Save() string {
++	return Catalog.Format(msgs.locale, "save", nil)
++}
++
++// PluginsServices says "Services"
++// in the language the app shows.
++//
++// A plugin panel's section for the async services it declares.
++func PluginsServices() string { return In(i18n.Locale()).PluginsServices() }
++
++// PluginsServices says "Services"
++// in the language of msgs.
++//
++// A plugin panel's section for the async services it declares.
++func (msgs Messages) PluginsServices() string {
++	return Catalog.Format(msgs.locale, "pluginsServices", nil)
++}
++
++// PluginsRunNow says "Run now"
++// in the language the app shows.
++//
++// A button that runs one of a plugin's services immediately.
++func PluginsRunNow() string { return In(i18n.Locale()).PluginsRunNow() }
++
++// PluginsRunNow says "Run now"
++// in the language of msgs.
++//
++// A button that runs one of a plugin's services immediately.
++func (msgs Messages) PluginsRunNow() string {
++	return Catalog.Format(msgs.locale, "pluginsRunNow", nil)
++}
+diff --git a/locales/en.json b/locales/en.json
+index 42e9fa8c..01ae3139 100644
+--- a/locales/en.json
++++ b/locales/en.json
+@@ -3751,5 +3751,17 @@
+   "settingsVersionNewer": "Saved settings are from a newer version",
+   "settingsVersionNewerDescription": "Using defaults for this session without overwriting your saved preferences.",
+   "onboardingOpening": "Opening…",
+-  "commandCloseWindow": "Close Window"
++  "commandCloseWindow": "Close Window",
++  "save": "Save",
++  "@save": {
++    "description": "A button that applies an edited value."
++  },
++  "pluginsServices": "Services",
++  "@pluginsServices": {
++    "description": "A plugin panel's section for the async services it declares."
++  },
++  "pluginsRunNow": "Run now",
++  "@pluginsRunNow": {
++    "description": "A button that runs one of a plugin's services immediately."
++  }
+ }
+diff --git a/locales/ja.json b/locales/ja.json
+index 2e4d4090..c0515a1c 100644
+--- a/locales/ja.json
++++ b/locales/ja.json
+@@ -1025,5 +1025,8 @@
+   "settingsVersionNewer": "保存された設定は新しいバージョンのものです",
+   "settingsVersionNewerDescription": "保存済みの設定を上書きせず、今回はデフォルト設定で開きます。",
+   "onboardingOpening": "開いています…",
+-  "commandCloseWindow": "ウインドウを閉じる"
++  "commandCloseWindow": "ウインドウを閉じる",
++  "save": "Save",
++  "pluginsServices": "Services",
++  "pluginsRunNow": "Run now"
+ }
+diff --git a/locales/zh-Hans.json b/locales/zh-Hans.json
+index 4ae539ef..3c1aad07 100644
+--- a/locales/zh-Hans.json
++++ b/locales/zh-Hans.json
+@@ -1025,5 +1025,8 @@
+   "settingsVersionNewer": "已保存的设置来自更新版本",
+   "settingsVersionNewerDescription": "本次运行将暂用默认设置，不会覆盖你原有的偏好配置。",
+   "onboardingOpening": "正在打开…",
+-  "commandCloseWindow": "关闭窗口"
++  "commandCloseWindow": "关闭窗口",
++  "save": "Save",
++  "pluginsServices": "Services",
++  "pluginsRunNow": "Run now"
+ }
+diff --git a/locales/zh-Hant.json b/locales/zh-Hant.json
+index 7123287e..ab01dae4 100644
+--- a/locales/zh-Hant.json
++++ b/locales/zh-Hant.json
+@@ -1025,5 +1025,8 @@
+   "settingsVersionNewer": "已儲存的設定來自較新版本",
+   "settingsVersionNewerDescription": "本次開啟將暫時使用預設設定，不會覆寫你原有的偏好設定。",
+   "onboardingOpening": "正在開啟…",
+-  "commandCloseWindow": "關閉視窗"
++  "commandCloseWindow": "關閉視窗",
++  "save": "Save",
++  "pluginsServices": "Services",
++  "pluginsRunNow": "Run now"
+ }
+-- 
+2.55.0
+
