@@ -103,7 +103,7 @@ export async function visibility(hidden: boolean): Promise<void> {
   }
   const settings = readSettings(host);
   if (settings.autoSync) {
-    await sync({ manual: true }).catch(() => undefined);
+    await sync().catch(() => undefined);
   }
 }
 
