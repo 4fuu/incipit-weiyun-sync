@@ -85,7 +85,7 @@ None of the additions name Weiyun. They describe what any sync plugin needs: a s
 
 ## Incipit branch
 
-The host changes live on `feat/weiyun-sync`, branched from `feat/plugins`:
+The host changes live on `feat/plugin-enhancements`, branched from `feat/plugins`:
 
 - `internal/editor/policy`: `OptionText`.
 - `internal/app/jsplugin`: text option in the bridge; `ServiceDecl.Label` and `TimeoutMS`; context-deadline-aware service calls.

@@ -6,7 +6,7 @@ Apply it to an Incipit checkout based on `feat/plugins`:
 
 ```sh
 git checkout feat/plugins
-git checkout -b feat/weiyun-sync
+git checkout -b feat/plugin-enhancements
 git am host/0001-incipit-weiyun-sync-host.patch
 go tool fetch
 go test ./internal/app/jsplugin ./internal/app/settings ./internal/ui/settings ./internal/ui/window

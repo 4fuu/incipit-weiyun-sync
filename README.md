@@ -6,7 +6,7 @@ The plugin keeps Incipit's documents as opaque snapshots: every sheet travels as
 
 ## Status
 
-This is an early port. It needs an Incipit build with the Weiyun sync host API (`feat/weiyun-sync`). The stock `feat/plugins` branch exposes sheets only as plain text, so it cannot run this plugin yet. The host change is a single patch in [host/](host/); see [PORT.md](PORT.md) for the contract and the differences from the Obsidian plugin.
+This is an early port. It needs an Incipit build with the Weiyun sync host API (`feat/plugin-enhancements`). The stock `feat/plugins` branch exposes sheets only as plain text, so it cannot run this plugin yet. The host change is a single patch in [host/](host/); see [PORT.md](PORT.md) for the contract and the differences from the Obsidian plugin.
 
 ## What it does
 
