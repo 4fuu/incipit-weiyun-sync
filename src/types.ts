@@ -35,8 +35,9 @@ export interface SheetInfo {
 
 export interface DocumentSnapshot {
   version: 1;
-  root: number;
-  seed: number;
+  /** Decimal string; a JavaScript number loses precision above 2^53. */
+  root: string | number;
+  seed: string | number;
   rows: unknown[];
 }
 

@@ -1,4 +1,4 @@
-From b2199e4498c8743feaa583021448a6abefe261cf Mon Sep 17 00:00:00 2001
+From 4b9bd5a2c421298e5ce5634a319a625d4421e27a Mon Sep 17 00:00:00 2001
 From: 4fu <amp@4fwu.com>
 Date: Sun, 29 Nov 2026 17:22:28 +0000
 Subject: [PATCH] feat(plugins): host a sync plugin over document snapshots
@@ -34,17 +34,17 @@ Amp-Thread-ID: https://ampcode.com/threads/T-01a22829-2dbd-7072-9d0b-5a2bd9472e8
  internal/ui/settings/state.go                 |   3 +
  internal/ui/window/plugin_settings_test.go    |  34 ++
  internal/ui/window/plugins.go                 |   2 +-
- internal/ui/window/services.go                | 143 +++++-
+ internal/ui/window/services.go                | 143 ++++-
  internal/ui/window/services_test.go           |   4 +-
  internal/ui/window/state.go                   |   5 +
- internal/ui/window/vault.go                   | 452 ++++++++++++++++++
+ internal/ui/window/vault.go                   | 521 ++++++++++++++++++
  internal/ui/window/vault_test.go              | 100 ++++
  locales/catalog_gen.go                        |  42 ++
  locales/en.json                               |  14 +-
  locales/ja.json                               |   5 +-
  locales/zh-Hans.json                          |   5 +-
  locales/zh-Hant.json                          |   5 +-
- 29 files changed, 1046 insertions(+), 56 deletions(-)
+ 29 files changed, 1115 insertions(+), 56 deletions(-)
  create mode 100644 internal/ui/window/plugin_settings_test.go
  create mode 100644 internal/ui/window/vault.go
  create mode 100644 internal/ui/window/vault_test.go
@@ -1128,16 +1128,18 @@ index 2c1b0737..303ad89d 100644
  			a.syncMenu()
 diff --git a/internal/ui/window/vault.go b/internal/ui/window/vault.go
 new file mode 100644
-index 00000000..f2c71036
+index 00000000..47b5d306
 --- /dev/null
 +++ b/internal/ui/window/vault.go
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,521 @@
 +package window
 +
 +import (
++	"encoding/base64"
 +	"encoding/json"
 +	"errors"
 +	"fmt"
++	"strconv"
 +	"time"
 +
 +	"github.com/caelyreth/incipit/internal/app/library"
@@ -1165,12 +1167,24 @@ index 00000000..f2c71036
 +}
 +
 +// serviceDocument is one sheet's document: its root id, id seed and stored
-+// rows. It is JSON-ready; a row's byte fields travel as base64.
++// rows. Ids travel as decimal strings because a JavaScript number loses
++// precision above 2^53; a row's byte fields travel as base64.
 +type serviceDocument struct {
-+	Version int         `json:"version"`
-+	Root    uint64      `json:"root"`
-+	Seed    uint64      `json:"seed"`
-+	Rows    []store.Row `json:"rows"`
++	Version int          `json:"version"`
++	Root    string       `json:"root"`
++	Seed    string       `json:"seed"`
++	Rows    []serviceRow `json:"rows"`
++}
++
++type serviceRow struct {
++	ID     string `json:"id"`
++	Parent string `json:"parent"`
++	Slot   int    `json:"slot"`
++	Ord    string `json:"ord"`
++	Kind   uint16 `json:"kind"`
++	Attrs  string `json:"attrs"`
++	Text   string `json:"text"`
++	Runs   string `json:"runs"`
 +}
 +
 +// serviceSheets lists the notebook's live sheets for a plugin.
@@ -1211,13 +1225,7 @@ index 00000000..f2c71036
 +		if err != nil {
 +			return nil, err
 +		}
-+		document := serviceDocument{
-+			Version: 1,
-+			Root:    uint64(snap.Root().ID()),
-+			Seed:    snap.Seed(),
-+			Rows:    store.Rows(snap),
-+		}
-+		return jsonReady(document), nil
++		return jsonReady(wireDocument(snap)), nil
 +	})
 +	if err != nil {
 +		return nil, err
@@ -1499,11 +1507,72 @@ index 00000000..f2c71036
 +	if wire.Version != 1 {
 +		return nil, fmt.Errorf("document: unsupported version %d", wire.Version)
 +	}
-+	snap, err := store.Load(profile.Schema(), doc.NewInterner(), doc.ID(wire.Root), wire.Seed, wire.Rows)
++	root, err := parseUint(wire.Root)
++	if err != nil {
++		return nil, fmt.Errorf("document: root: %w", err)
++	}
++	seed, err := parseUint(wire.Seed)
++	if err != nil {
++		return nil, fmt.Errorf("document: seed: %w", err)
++	}
++	rows := make([]store.Row, len(wire.Rows))
++	for i, row := range wire.Rows {
++		id, err := parseUint(row.ID)
++		if err != nil {
++			return nil, fmt.Errorf("document: row %d id: %w", i, err)
++		}
++		parent, err := parseUint(row.Parent)
++		if err != nil {
++			return nil, fmt.Errorf("document: row %d parent: %w", i, err)
++		}
++		attrs, err := base64.StdEncoding.DecodeString(row.Attrs)
++		if err != nil {
++			return nil, fmt.Errorf("document: row %d attrs: %w", i, err)
++		}
++		runs, err := base64.StdEncoding.DecodeString(row.Runs)
++		if err != nil {
++			return nil, fmt.Errorf("document: row %d runs: %w", i, err)
++		}
++		rows[i] = store.Row{
++			ID: doc.ID(id), Parent: doc.ID(parent), Slot: row.Slot, Ord: row.Ord,
++			Kind: doc.Kind(row.Kind), Attrs: attrs, Text: row.Text, Runs: runs,
++		}
++	}
++	snap, err := store.Load(profile.Schema(), doc.NewInterner(), doc.ID(root), seed, rows)
 +	if err != nil {
 +		return nil, fmt.Errorf("document: %w", err)
 +	}
 +	return snap, nil
++}
++
++func wireDocument(snap *doc.Snapshot) serviceDocument {
++	rows := store.Rows(snap)
++	out := serviceDocument{
++		Version: 1,
++		Root:    strconv.FormatUint(uint64(snap.Root().ID()), 10),
++		Seed:    strconv.FormatUint(snap.Seed(), 10),
++		Rows:    make([]serviceRow, len(rows)),
++	}
++	for i, row := range rows {
++		out.Rows[i] = serviceRow{
++			ID:     strconv.FormatUint(uint64(row.ID), 10),
++			Parent: strconv.FormatUint(uint64(row.Parent), 10),
++			Slot:   row.Slot,
++			Ord:    row.Ord,
++			Kind:   uint16(row.Kind),
++			Attrs:  base64.StdEncoding.EncodeToString(row.Attrs),
++			Text:   row.Text,
++			Runs:   base64.StdEncoding.EncodeToString(row.Runs),
++		}
++	}
++	return out
++}
++
++func parseUint(value string) (uint64, error) {
++	if value == "" {
++		return 0, errors.New("empty id")
++	}
++	return strconv.ParseUint(value, 10, 64)
 +}
 +
 +// freshBlocks copies a snapshot's root blocks as new nodes, with ids the
