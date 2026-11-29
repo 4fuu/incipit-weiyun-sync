@@ -29,6 +29,7 @@ export interface OptionDecl {
   choices?: { value: unknown; label?: string }[];
   min?: number;
   max?: number;
+  secret?: boolean;
 }
 
 export interface ServiceDecl {

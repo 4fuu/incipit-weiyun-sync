@@ -26,7 +26,7 @@ let lastHost: IncipitHost | null = null;
 
 export function build(host: IncipitHost): void {
   lastHost = host;
-  const token = host.option({ id: "token", kind: "text", default: "", label: "token", description: "tokenDescription" });
+  const token = host.option({ id: "token", kind: "text", default: "", label: "token", description: "tokenDescription", secret: true });
   const mcpUrl = host.option({ id: "mcpUrl", kind: "text", default: "https://www.weiyun.com/api/v3/mcpserver", label: "mcpUrl", description: "mcpUrlDescription" });
   const remoteFolder = host.option({ id: "remoteFolder", kind: "text", default: "Incipit", label: "remoteFolder", description: "remoteFolderDescription" });
   const interval = host.option({
