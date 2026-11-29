@@ -1,0 +1,20 @@
+{
+  "name": "incipit-weiyun-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sync Incipit notebooks with Tencent Weiyun through the Weiyun MCP API.",
+  "type": "module",
+  "scripts": {
+    "build": "node esbuild.config.mjs --production",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "bundle": "npm run build && node scripts/bundle.mjs"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.25.0",
+    "fflate": "^0.8.3",
+    "typescript": "^5.8.0"
+  }
+}

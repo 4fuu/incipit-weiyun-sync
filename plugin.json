@@ -1,0 +1,17 @@
+{
+  "id": "weiyun-sync",
+  "name": "Weiyun Sync",
+  "version": "0.1.0",
+  "api": 1,
+  "locales": ["en", "zh-Hans"],
+  "minApp": "0.1.0",
+  "description": "Sync this notebook with Tencent Weiyun through the Weiyun MCP API.",
+  "author": "4fuu",
+  "license": "MIT",
+  "homepage": "https://github.com/4fuu/incipit-weiyun-sync",
+  "entry": "index.js",
+  "capabilities": {
+    "network": ["www.weiyun.com", "+.weiyun.com", "+.myqcloud.com", "+.qcloud.com"],
+    "storage": true
+  }
+}
