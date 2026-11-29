@@ -1,4 +1,4 @@
-From 4b9bd5a2c421298e5ce5634a319a625d4421e27a Mon Sep 17 00:00:00 2001
+From a314e2fc077b04e1a987459701393f241156bab8 Mon Sep 17 00:00:00 2001
 From: 4fu <amp@4fwu.com>
 Date: Sun, 29 Nov 2026 17:22:28 +0000
 Subject: [PATCH] feat(plugins): host a sync plugin over document snapshots
@@ -813,7 +813,7 @@ index 8efe2ca9..75dcdc42 100644
  
  func isPluginChange(kind appsettings.ChangeKind) bool {
 diff --git a/internal/ui/window/services.go b/internal/ui/window/services.go
-index 23cd3e5d..68833129 100644
+index 23cd3e5d..10a6e774 100644
 --- a/internal/ui/window/services.go
 +++ b/internal/ui/window/services.go
 @@ -8,6 +8,7 @@ import (
@@ -854,7 +854,7 @@ index 23cd3e5d..68833129 100644
  // serviceBackgroundTimeout bounds one hidden heartbeat call, so a slow
  // plugin cannot stall the batch for long.
 -const serviceBackgroundTimeout = 10 * time.Second
-+const serviceBackgroundTimeout = 60 * time.Second
++const serviceBackgroundTimeout = 2 * time.Minute
 +
 +// serviceDefaultTimeout is one foreground service call's budget when its
 +// declaration names none.
