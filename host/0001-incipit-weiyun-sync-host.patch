@@ -1,4 +1,4 @@
-From a314e2fc077b04e1a987459701393f241156bab8 Mon Sep 17 00:00:00 2001
+From c849c9701a4a278d62ada19daec656365a3618b0 Mon Sep 17 00:00:00 2001
 From: 4fu <amp@4fwu.com>
 Date: Sun, 29 Nov 2026 17:22:28 +0000
 Subject: [PATCH] feat(plugins): host a sync plugin over document snapshots
@@ -1833,7 +1833,7 @@ index 42e9fa8c..01ae3139 100644
 +  }
  }
 diff --git a/locales/ja.json b/locales/ja.json
-index 2e4d4090..c0515a1c 100644
+index 2e4d4090..52939b6b 100644
 --- a/locales/ja.json
 +++ b/locales/ja.json
 @@ -1025,5 +1025,8 @@
@@ -1842,12 +1842,12 @@ index 2e4d4090..c0515a1c 100644
    "onboardingOpening": "開いています…",
 -  "commandCloseWindow": "ウインドウを閉じる"
 +  "commandCloseWindow": "ウインドウを閉じる",
-+  "save": "Save",
-+  "pluginsServices": "Services",
-+  "pluginsRunNow": "Run now"
++  "save": "保存",
++  "pluginsServices": "サービス",
++  "pluginsRunNow": "今すぐ実行"
  }
 diff --git a/locales/zh-Hans.json b/locales/zh-Hans.json
-index 4ae539ef..3c1aad07 100644
+index 4ae539ef..74c732ac 100644
 --- a/locales/zh-Hans.json
 +++ b/locales/zh-Hans.json
 @@ -1025,5 +1025,8 @@
@@ -1856,12 +1856,12 @@ index 4ae539ef..3c1aad07 100644
    "onboardingOpening": "正在打开…",
 -  "commandCloseWindow": "关闭窗口"
 +  "commandCloseWindow": "关闭窗口",
-+  "save": "Save",
-+  "pluginsServices": "Services",
-+  "pluginsRunNow": "Run now"
++  "save": "保存",
++  "pluginsServices": "服务",
++  "pluginsRunNow": "立即运行"
  }
 diff --git a/locales/zh-Hant.json b/locales/zh-Hant.json
-index 7123287e..ab01dae4 100644
+index 7123287e..acc65b7b 100644
 --- a/locales/zh-Hant.json
 +++ b/locales/zh-Hant.json
 @@ -1025,5 +1025,8 @@
@@ -1870,9 +1870,9 @@ index 7123287e..ab01dae4 100644
    "onboardingOpening": "正在開啟…",
 -  "commandCloseWindow": "關閉視窗"
 +  "commandCloseWindow": "關閉視窗",
-+  "save": "Save",
-+  "pluginsServices": "Services",
-+  "pluginsRunNow": "Run now"
++  "save": "儲存",
++  "pluginsServices": "服務",
++  "pluginsRunNow": "立即執行"
  }
 -- 
 2.55.0
