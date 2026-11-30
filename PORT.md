@@ -83,9 +83,9 @@ None of the additions name Weiyun. They describe what any sync plugin needs: a s
 - Conflict copies are local; they upload on the next sync, not in the same run.
 - Packs are uncompressed. Text documents are small enough that the original plugin's deflate threshold rarely mattered, but remote traffic is larger than the Obsidian plugin's.
 
-## Incipit branch
+## Incipit host API
 
-The host changes live on `feat/plugin-enhancements`, branched from `feat/plugins`:
+The host API is merged into Incipit's `feat/plugins` branch (the original work is commit `c849c970`, merged as `b9b360cd`):
 
 - `internal/editor/policy`: `OptionText`.
 - `internal/app/jsplugin`: text option in the bridge; `ServiceDecl.Label` and `TimeoutMS`; context-deadline-aware service calls.

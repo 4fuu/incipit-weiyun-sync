@@ -6,7 +6,7 @@ The plugin keeps Incipit's documents as opaque snapshots: every sheet travels as
 
 ## Status
 
-This is an early port. It needs an Incipit build with the Weiyun sync host API (`feat/plugin-enhancements`). The stock `feat/plugins` branch exposes sheets only as plain text, so it cannot run this plugin yet. The host change is a single patch in [host/](host/); see [PORT.md](PORT.md) for the contract and the differences from the Obsidian plugin.
+This is an early port. It targets Incipit's `feat/plugins` branch, where the sync host API is merged: opaque document snapshots, text options, service settings, per-service timeouts and a **Run now** action. See [PORT.md](PORT.md) for the contract and the differences from the Obsidian plugin.
 
 ## What it does
 
@@ -24,7 +24,7 @@ This is an early port. It needs an Incipit build with the Weiyun sync host API (
 The plugin is a folder with `plugin.json`, `index.js`, `locales/` and this README.
 
 1. Build the installable folder: `npm install && npm run bundle`. It writes `dist/plugin/` and `dist/plugin.zip`.
-2. In Incipit, open **Settings → Plugins → Developer**, choose `dist/plugin/`, and load it.
+2. In Incipit, open **Settings → Plugins → Load from folder**, choose `dist/plugin/`, and load it.
 3. Approve the notebook and network capabilities.
 4. Open the plugin's panel, enter the Weiyun MCP token, and choose the remote folder.
 5. Press **Run now** for the first sync.
