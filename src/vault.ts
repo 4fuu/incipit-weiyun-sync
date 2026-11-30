@@ -46,6 +46,8 @@ export interface IncipitHost {
   settings: Record<string, unknown>;
   option(decl: OptionDecl): unknown;
   service(decl: ServiceDecl): void;
+  notify?(message: string): void;
+  log?(message: string): void;
 }
 
 interface SheetEnvelope {

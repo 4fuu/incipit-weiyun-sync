@@ -8,6 +8,7 @@ import { utf8Bytes } from "./json-utils";
 const STATUS_TITLE = "Weiyun Sync Status";
 const DATA_STATE = "syncState";
 const DATA_CACHE = "cache";
+const MAX_LOGGED_ITEMS = 10;
 
 interface PluginData {
   state?: SyncState;
@@ -88,7 +89,17 @@ export async function sync(req?: SyncRequest): Promise<SyncReport> {
 export async function test(): Promise<void> {
   const host = requireHost();
   const settings = readSettings(host);
-  await new WeiyunClient(settings).testConnection();
+  const startedAt = Date.now();
+  try {
+    await new WeiyunClient(settings).testConnection();
+    log(host, `Connection test passed in ${elapsedSeconds(startedAt)}s`);
+    notify(host, "Connection OK");
+  } catch (error) {
+    const message = errorMessage(error);
+    log(host, `Connection test failed: ${message}`);
+    notify(host, `Connection failed: ${clip(message, 14)}`);
+    throw error;
+  }
 }
 
 export async function visibility(hidden: boolean): Promise<void> {
@@ -115,26 +126,127 @@ async function runSync(host: IncipitHost, req?: SyncRequest): Promise<SyncReport
   if (req?.hidden && !settings.background) {
     return skippedReport();
   }
-  if (!settings.mcpToken.trim()) {
-    throw new Error("Weiyun MCP token is not configured");
-  }
   const data = loadData(host);
   const state = data.state ?? freshSyncState();
   if (!req?.manual && state.lastSyncAt > 0 && Date.now() - state.lastSyncAt < settings.intervalMinutes * 60_000) {
     return skippedReport();
   }
-  if (!state.deviceId) {
-    state.deviceId = newDeviceId();
+
+  const startedAt = Date.now();
+  const mode = req?.manual ? "manual" : "scheduled";
+  let reportLogged = false;
+  log(host, `Sync started (${mode})`);
+  try {
+    if (!settings.mcpToken.trim()) {
+      throw new Error("Weiyun MCP token is not configured");
+    }
+    if (!state.deviceId) {
+      state.deviceId = newDeviceId();
+    }
+    const cache = data.cache?.deviceId === state.deviceId ? data.cache : freshCache(state.deviceId);
+    const vault = new Vault(host, cache, state.deviceId, [STATUS_TITLE]);
+    const engine = new SyncEngine(vault, settings, state, cache);
+    const report = await engine.run();
+    saveData(host, { state, cache });
+    if (settings.statusSheet) {
+      await writeStatus(vault, report).catch(() => undefined);
+    }
+    logReport(host, report, startedAt, mode);
+    reportLogged = true;
+    if (report.errors.length > 0) {
+      throw new Error(report.errors.length === 1 ? report.errors[0] : `${report.errors.length} items failed`);
+    }
+    notifyReport(host, report);
+    return report;
+  } catch (error) {
+    const message = errorMessage(error);
+    if (!reportLogged) {
+      log(host, `Sync failed after ${elapsedSeconds(startedAt)}s: ${message}`);
+    }
+    notify(host, failureNotice(message));
+    throw error;
   }
-  const cache = data.cache?.deviceId === state.deviceId ? data.cache : freshCache(state.deviceId);
-  const vault = new Vault(host, cache, state.deviceId, [STATUS_TITLE]);
-  const engine = new SyncEngine(vault, settings, state, cache);
-  const report = await engine.run();
-  saveData(host, { state, cache });
-  if (settings.statusSheet) {
-    await writeStatus(vault, report).catch(() => undefined);
+}
+
+function logReport(host: IncipitHost, report: SyncReport, startedAt: number, mode: string): void {
+  log(
+    host,
+    `Sync ${mode} finished in ${elapsedSeconds(startedAt)}s: ${report.uploaded.length} up, ${report.downloaded.length} down, ` +
+      `${report.deletedLocal.length} deleted locally, ${report.deletedRemote.length} deleted remotely, ` +
+      `${report.unchanged} unchanged, ${report.conflicts.length} conflicts, ${report.errors.length} errors`,
+  );
+  logItems(host, "Conflict", report.conflicts);
+  logItems(host, "Error", report.errors);
+}
+
+function logItems(host: IncipitHost, label: string, items: string[]): void {
+  for (const item of items.slice(0, MAX_LOGGED_ITEMS)) {
+    log(host, `${label}: ${item}`);
   }
-  return report;
+  if (items.length > MAX_LOGGED_ITEMS) {
+    log(host, `${label}: ${items.length - MAX_LOGGED_ITEMS} more not shown`);
+  }
+}
+
+function notifyReport(host: IncipitHost, report: SyncReport): void {
+  if (report.conflicts.length > 0) {
+    const noun = report.conflicts.length === 1 ? "conflict" : "conflicts";
+    notify(host, `Synced with ${report.conflicts.length} ${noun}`);
+    return;
+  }
+  const changed =
+    report.uploaded.length + report.downloaded.length + report.deletedLocal.length + report.deletedRemote.length;
+  if (changed === 0) {
+    notify(host, "Up to date");
+    return;
+  }
+  const parts: string[] = [];
+  if (report.uploaded.length > 0) {
+    parts.push(`↑${report.uploaded.length}`);
+  }
+  if (report.downloaded.length > 0) {
+    parts.push(`↓${report.downloaded.length}`);
+  }
+  const deleted = report.deletedLocal.length + report.deletedRemote.length;
+  if (deleted > 0) {
+    parts.push(`−${deleted}`);
+  }
+  notify(host, `Synced ${parts.join(" ")}`);
+}
+
+function failureNotice(message: string): string {
+  if (/token/i.test(message)) {
+    return "MCP token not configured";
+  }
+  if (/storage/i.test(message)) {
+    return "Notebook storage unavailable";
+  }
+  if (/network|fetch|timed? out|econn|enotfound|socket/i.test(message)) {
+    return "Network error";
+  }
+  return `Sync failed: ${clip(message, 18)}`;
+}
+
+function errorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/\s+/g, " ").trim() || "Unknown error";
+}
+
+function clip(text: string, max: number): string {
+  const chars = Array.from(text);
+  return chars.length <= max ? text : `${chars.slice(0, max - 1).join("")}…`;
+}
+
+function elapsedSeconds(startedAt: number): string {
+  return ((Date.now() - startedAt) / 1000).toFixed(1);
+}
+
+function log(host: IncipitHost, message: string): void {
+  host.log?.(message);
+}
+
+function notify(host: IncipitHost, message: string): void {
+  host.notify?.(message);
 }
 
 function skippedReport(): SyncReport {
@@ -265,6 +377,10 @@ function requireHost(): IncipitHost {
     storage?: IncipitHost["storage"];
     data?: IncipitHost["data"];
     settings?: Record<string, unknown>;
+    host?: {
+      notify?: (message: string) => void;
+      log?: (message: string) => void;
+    };
   };
   if (!globals.storage) {
     throw new Error("Weiyun Sync needs notebook storage access");
@@ -281,5 +397,7 @@ function requireHost(): IncipitHost {
     settings,
     option: (decl) => (decl.id in settings ? settings[decl.id] : decl.default),
     service: () => undefined,
+    notify: (message) => globals.host?.notify?.(message),
+    log: (message) => globals.host?.log?.(message),
   };
 }

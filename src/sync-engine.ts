@@ -706,6 +706,7 @@ export class SyncEngine {
     const envelope = parseSheetBytes(bytes);
     const title = conflictPath(envelope.title, side);
     await this.vault.createCopy(bytes, title);
+    reportPush(report.conflicts, path);
     reportPush(report.downloaded, title);
   }
 

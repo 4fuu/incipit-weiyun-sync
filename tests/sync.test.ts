@@ -33,11 +33,17 @@ describe("Weiyun sync", () => {
     expect(server.fileNames().some((name) => name.includes("/packs/"))).toBe(true);
     expect(server.fileNames().some((name) => name.includes("/heads/"))).toBe(true);
     expect(a.texts()).toEqual({ Alpha: "alpha text", Beta: "beta text" });
+    expect(a.notifications.at(-1)).toBe("Synced ↑2");
+    expect(a.logs.some((line) => line.includes("2 up"))).toBe(true);
+
+    await sync({ manual: true });
+    expect(a.notifications.at(-1)).toBe("Up to date");
 
     const b = host();
     await run(b);
 
     expect(b.texts()).toEqual({ Alpha: "alpha text", Beta: "beta text" });
+    expect(b.notifications.at(-1)).toBe("Synced ↓2");
   });
 
   test("propagates edits both ways", async () => {
@@ -81,6 +87,8 @@ describe("Weiyun sync", () => {
     expect(texts.Alpha).toBe("local b");
     expect(Object.values(texts)).toContain("local a");
     expect(b.count()).toBe(2);
+    expect(b.notifications.at(-1)).toBe("Synced with 1 conflict");
+    expect(b.logs.some((line) => line.startsWith("Conflict: "))).toBe(true);
   });
 
   test("propagates a deletion", async () => {
@@ -106,5 +114,7 @@ describe("Weiyun sync", () => {
     a.addSheet("Alpha", "one");
     build(a);
     await expect(sync()).rejects.toThrow("token");
+    expect(a.notifications.at(-1)).toBe("MCP token not configured");
+    expect(a.logs.some((line) => line.includes("Sync failed") && line.includes("token"))).toBe(true);
   });
 });

@@ -12,6 +12,8 @@ export class FakeIncipitHost implements IncipitHost {
   settings: Record<string, unknown>;
   services: ServiceDecl[] = [];
   options: OptionDecl[] = [];
+  notifications: string[] = [];
+  logs: string[] = [];
   private sheets = new Map<number, Sheet>();
   private values = new Map<string, unknown>();
   private nextId = 1;
@@ -81,6 +83,14 @@ export class FakeIncipitHost implements IncipitHost {
 
   service(decl: ServiceDecl): void {
     this.services.push(decl);
+  }
+
+  notify(message: string): void {
+    this.notifications.push(message);
+  }
+
+  log(message: string): void {
+    this.logs.push(message);
   }
 
   addSheet(title: string, text: string): number {

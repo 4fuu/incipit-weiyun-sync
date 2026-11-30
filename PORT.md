@@ -54,6 +54,17 @@ A sheet's document is the editor store's own row format:
 - `host.service({handler, everyMs, whileHidden, label, timeoutMs})` gains `label` (a panel action) and `timeoutMs` (one call's budget). A service with a label gets a **Run now** button in the plugin panel.
 - `ServiceRuntime.Call` honors a caller's context deadline instead of always capping at 30 seconds.
 
+### Notifications and run logs
+
+Every service runtime also receives a `host` global:
+
+| Call | Effect |
+| --- | --- |
+| `host.notify(message)` | Shows a short app-wide notification, prefixed with the plugin name. The host truncates it to 48 characters and allows one message per plugin every three seconds. |
+| `host.log(message)` | Appends a timestamped entry to the plugin's run log, shown in its panel and exportable as a text file. The host keeps 200 entries and caps each at 4096 bytes. |
+
+Both are available without a storage grant. The port uses `host.notify` for the compact run result and `host.log` for counts plus per-file conflict and error details. A manual run also shows its own inline status, so a plugin notification is not replaced by a generic success toast.
+
 ### Why this is generic
 
 None of the additions name Weiyun. They describe what any sync plugin needs: a stable sheet list, opaque document snapshots, sheet creation and deletion, private settings, and a manual run. A future native sync engine can reuse the same document boundary.
@@ -66,7 +77,7 @@ None of the additions name Weiyun. They describe what any sync plugin needs: a s
 | Markdown bytes | Incipit document rows, opaque to the plugin |
 | `.obsidian/plugins/.../cache.bin` | Plugin private data store (`data.get/set`) |
 | Settings tab with text fields | Incipit plugin options; text options added to the host |
-| Ribbon, status bar, conflict center view | Plugin panel **Run now**; conflicts become second sheets; optional status sheet |
+| Ribbon, status bar, conflict center view | Plugin panel **Run now**, short notification and run log; conflicts become second sheets; optional status sheet |
 | `requestUrl` | `fetch` in the service runtime |
 | `CompressionStream("deflate")` | Packs are uncompressed; Incipit's runtime has no compression stream |
 | File events and debounce | Interval service and `visibility` export |
@@ -85,12 +96,13 @@ None of the additions name Weiyun. They describe what any sync plugin needs: a s
 
 ## Incipit host API
 
-The host API is merged into Incipit's `feat/plugins` branch (the original work is commit `c849c970`, merged as `b9b360cd`):
+The host API is merged into Incipit's `feat/plugins` branch (the original work is commit `c849c970`, merged as `b9b360cd`; notifications and run logs were added in `7bebc8c5`):
 
 - `internal/editor/policy`: `OptionText`.
 - `internal/app/jsplugin`: text option in the bridge; `ServiceDecl.Label` and `TimeoutMS`; context-deadline-aware service calls.
 - `internal/app/settings`: text option persistence and validation; plugin service list.
-- `internal/ui/settings`: text option field with Save; plugin panel **Services** section and **Run now**.
+- `internal/ui/settings`: text option field with Save; plugin panel **Services** section and **Run now**; run-log viewer and export.
 - `internal/ui/window/vault.go`: the document snapshot and sheet operations above.
-- `internal/ui/window/services.go`: installs the vault and settings globals; per-service timeout; manual service run.
-- `locales`: `Save`, `Services`, `Run now`.
+- `internal/ui/window/services.go`: installs the vault, settings, `host.notify` and `host.log` globals; per-service timeout; manual service run.
+- `internal/ui/window/plugin_log.go`: bounded per-plugin run logs.
+- `locales`: `Save`, `Services`, `Run now`, `Run log`, `View log`, plugin notification text.

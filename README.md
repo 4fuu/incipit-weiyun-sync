@@ -6,7 +6,7 @@ The plugin keeps Incipit's documents as opaque snapshots: every sheet travels as
 
 ## Status
 
-This is an early port. It targets Incipit's `feat/plugins` branch, where the sync host API is merged: opaque document snapshots, text options, service settings, per-service timeouts and a **Run now** action. See [PORT.md](PORT.md) for the contract and the differences from the Obsidian plugin.
+This is an early port. It targets Incipit's `feat/plugins` branch, where the sync host API is merged: opaque document snapshots, text options, service settings, per-service timeouts, a **Run now** action, short plugin notifications and a per-plugin run log. See [PORT.md](PORT.md) for the contract and the differences from the Obsidian plugin.
 
 ## What it does
 
@@ -16,7 +16,7 @@ This is an early port. It targets Incipit's `feat/plugins` branch, where the syn
 - Every sheet has a stable sync id stored in the plugin's private data, so renaming a sheet does not create a new remote file.
 - A first sync on another device adopts remote files by content hash or title, so copying a notebook does not duplicate it.
 - Conflicts keep both versions: the remote version becomes a second sheet named `Title (weiyun conflict remote <time>)`.
-- An optional status sheet records the last run, conflicts and errors. It is excluded from sync.
+- Each run sends a short result to Incipit's plugin notification and writes a detailed summary to the plugin run log. The optional status sheet records the last run, conflicts and errors in the notebook; it is excluded from sync.
 - Rate limiting and retries follow the original plugin's Weiyun policies.
 
 ## Install
@@ -28,6 +28,7 @@ The plugin is a folder with `plugin.json`, `index.js`, `locales/` and this READM
 3. Approve the notebook and network capabilities.
 4. Open the plugin's panel, enter the Weiyun MCP token, and choose the remote folder.
 5. Press **Run now** for the first sync.
+6. Open **Run log** in the plugin panel for per-file details, conflicts and errors.
 
 The manifest asks for:
 
@@ -63,7 +64,7 @@ npm test
 npm run build
 ```
 
-`npm test` runs the sync engine against a fake Weiyun MCP server and a fake Incipit host, including first sync, two-device edits, conflicts and deletion. The tests run with [Bun](https://bun.sh) (`bun test`); `npm test` calls it.
+`npm test` runs the sync engine against a fake Weiyun MCP server and a fake Incipit host, including first sync, two-device edits, conflicts, deletion, notifications and failure logs. The tests run with [Bun](https://bun.sh) (`bun test`); `npm test` calls it.
 
 ## Security
 
