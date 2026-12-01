@@ -77,7 +77,7 @@ None of the additions name Weiyun. They describe what any sync plugin needs: a s
 | Markdown bytes | Incipit document rows, opaque to the plugin |
 | `.obsidian/plugins/.../cache.bin` | Plugin private data store (`data.get/set`) |
 | Settings tab with text fields | Incipit plugin options; text options added to the host |
-| Ribbon, status bar, conflict center view | Plugin panel **Run now**, short notification and run log; conflicts become second sheets; optional status sheet |
+| Ribbon, status bar, conflict center view | Plugin panel **Run now**, short notification and run log; conflicts become second sheets; optional status sheet, off by default |
 | `requestUrl` | `fetch` in the service runtime |
 | `CompressionStream("deflate")` | Packs are uncompressed; Incipit's runtime has no compression stream |
 | File events and debounce | Interval service and `visibility` export |

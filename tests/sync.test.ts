@@ -46,6 +46,18 @@ describe("Weiyun sync", () => {
     expect(b.notifications.at(-1)).toBe("Synced ↓2");
   });
 
+  test("writes a status sheet only when enabled", async () => {
+    const defaults = new FakeIncipitHost({ mcpUrl: server.mcpUrl(), remoteFolder: "Incipit" });
+    defaults.addSheet("Alpha", "one");
+    await run(defaults);
+    expect(defaults.sheetId("Weiyun Sync Status")).toBeUndefined();
+
+    const enabled = new FakeIncipitHost({ mcpUrl: server.mcpUrl(), remoteFolder: "Incipit", status: true });
+    enabled.addSheet("Alpha", "one");
+    await run(enabled);
+    expect(enabled.sheetId("Weiyun Sync Status")).toBeDefined();
+  });
+
   test("propagates edits both ways", async () => {
     const a = host();
     const alpha = a.addSheet("Alpha", "one");

@@ -20,7 +20,7 @@
   "js.weiyun-sync.conflicts": "冲突时保留两份",
   "js.weiyun-sync.conflictsDescription": "两端都修改时，把远端版本保留为第二个页面，而不是询问。",
   "js.weiyun-sync.status": "写入状态页面",
-  "js.weiyun-sync.statusDescription": "保留名为「微云同步状态」的页面，记录上次运行、冲突和错误。",
+  "js.weiyun-sync.statusDescription": "保留名为「微云同步状态」的页面，记录上次运行、冲突和错误。默认关闭。",
   "js.weiyun-sync.sync": "立即同步",
   "js.weiyun-sync.test": "测试连接"
 }

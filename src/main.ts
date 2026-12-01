@@ -46,7 +46,7 @@ export function build(host: IncipitHost): void {
   const auto = host.option({ id: "auto", kind: "bool", default: true, label: "auto", description: "autoDescription" });
   const background = host.option({ id: "background", kind: "bool", default: true, label: "background", description: "backgroundDescription" });
   const keepBoth = host.option({ id: "conflicts", kind: "bool", default: true, label: "conflicts", description: "conflictsDescription" });
-  const status = host.option({ id: "status", kind: "bool", default: true, label: "status", description: "statusDescription" });
+  const status = host.option({ id: "status", kind: "bool", default: false, label: "status", description: "statusDescription" });
 
   void token;
   void mcpUrl;
@@ -275,7 +275,7 @@ function readSettings(host: IncipitHost): WeiyunSyncSettings {
     autoSync: raw.auto !== false,
     background: raw.background !== false,
     keepBoth: raw.conflicts !== false,
-    statusSheet: raw.status !== false,
+    statusSheet: raw.status === true,
     syncDeletes: true,
     conflictStrategy: raw.conflicts === false ? "local-wins" : "keep-both",
     excludedPatterns: [],

@@ -16,7 +16,7 @@ This is an early port. It targets Incipit's `feat/plugins` branch, where the syn
 - Every sheet has a stable sync id stored in the plugin's private data, so renaming a sheet does not create a new remote file.
 - A first sync on another device adopts remote files by content hash or title, so copying a notebook does not duplicate it.
 - Conflicts keep both versions: the remote version becomes a second sheet named `Title (weiyun conflict remote <time>)`.
-- Each run sends a short result to Incipit's plugin notification and writes a detailed summary to the plugin run log. The optional status sheet records the last run, conflicts and errors in the notebook; it is excluded from sync.
+- Each run sends a short result to Incipit's plugin notification and writes a detailed summary to the plugin run log. The optional status sheet records the last run, conflicts and errors in the notebook; it is off by default and excluded from sync.
 - Rate limiting and retries follow the original plugin's Weiyun policies.
 
 ## Install
@@ -47,7 +47,7 @@ The manifest asks for:
 | Automatic sync | Runs on the interval and when the window appears. |
 | Keep syncing while hidden | Runs a coarse background sync while the window is hidden. |
 | Keep both versions | On a conflict, keeps the remote version as a second sheet. |
-| Write a status sheet | Keeps `Weiyun Sync Status` up to date. |
+| Write a status sheet | Keeps `Weiyun Sync Status` up to date. Off by default; an existing sheet is left in place when disabled. |
 
 ## Sync model
 

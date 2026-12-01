@@ -20,7 +20,7 @@
   "js.weiyun-sync.conflicts": "Keep both versions on conflict",
   "js.weiyun-sync.conflictsDescription": "When both sides changed, keep the remote version as a second sheet instead of asking.",
   "js.weiyun-sync.status": "Write a status sheet",
-  "js.weiyun-sync.statusDescription": "Keep a sheet named Weiyun Sync Status with the last run, conflicts, and errors.",
+  "js.weiyun-sync.statusDescription": "Keep a sheet named Weiyun Sync Status with the last run, conflicts, and errors. Off by default.",
   "js.weiyun-sync.sync": "Sync now",
   "js.weiyun-sync.test": "Test connection"
 }

@@ -1,6 +1,6 @@
 {
   "name": "incipit-weiyun-sync",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Sync Incipit notebooks with Tencent Weiyun through the Weiyun MCP API.",
   "type": "module",

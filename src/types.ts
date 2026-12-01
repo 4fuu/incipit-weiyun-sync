@@ -260,7 +260,7 @@ export const DEFAULT_SETTINGS: WeiyunSyncSettings = {
   autoSync: true,
   background: true,
   keepBoth: true,
-  statusSheet: true,
+  statusSheet: false,
   syncDeletes: true,
   conflictStrategy: "keep-both",
   excludedPatterns: [],
