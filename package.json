@@ -2,6 +2,7 @@
   "name": "incipit-weiyun-sync",
   "version": "0.1.2",
   "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "description": "Sync Incipit notebooks with Tencent Weiyun through the Weiyun MCP API.",
   "type": "module",
   "scripts": {

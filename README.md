@@ -74,4 +74,4 @@ npm run build
 
 ## License
 
-MIT. The sync engine is derived from [obsidian-weiyun-sync](https://github.com/4fuu/obsidian-weiyun-sync), also MIT.
+MIT + NO CLAUDE License (MITNC-1.0), see [LICENSE](LICENSE). The sync engine is derived from [obsidian-weiyun-sync](https://github.com/4fuu/obsidian-weiyun-sync), also MIT.
